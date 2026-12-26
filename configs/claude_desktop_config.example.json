@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "cmore-ea9-programmer": {
+      "command": "C:\\Users\\<YourUser>\\AppData\\Local\\C-more-EA9-Programmer-MCP\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "cmore_ea9_programmer_mcp.server"],
+      "env": {
+        "CMORE_EA9_REQUIRE_CONFIRM": "true",
+        "CMORE_EA9_AUTO_BACKUP": "true",
+        "BRX_PLC_IP": "192.168.1.100"
+      }
+    }
+  }
+}

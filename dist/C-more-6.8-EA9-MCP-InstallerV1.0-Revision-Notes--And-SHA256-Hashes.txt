@@ -1,0 +1,83 @@
+================================================================================
+C-MORE PROGRAMMING SOFTWARE VER 6.8 (EA9 SERIES) MCP SERVER (WINDOWS 11)
+INSTALLER V1.0 -- REVISION NOTES HISTORY & SHA-256 HASHES
+================================================================================
+Release Date      : 2026-12-26
+Current Version   : V1.0 (Package v1.0.0 -- 41 Tools, 4 Resources, 3 Prompts)
+Installer File    : C-more-6.8-EA9-MCP-InstallerV1.0.cmd
+Privilege Model   : Standard User (Medium Integrity / Zero UAC Elevation Required)
+Target Platform   : Windows 11 (64-bit) + AutomationDirect C-more Ver 6.8 (EA9)
+Coexistence       : Installs to %LOCALAPPDATA%\C-more-EA9-Programmer-MCP as
+                    'cmore-ea9-programmer' (HTTP port 8767) alongside EA7 & BRX
+================================================================================
+
+CURRENT RELEASE (V1.0) SHA-256 CHECKSUMS
+----------------------------------------
+8e51c82f5ab8fb1f86d2d52df9a88cd75202ee9f5224c839f32a38c0a6afd5f5  C-more-6.8-EA9-MCP-InstallerV1.0.cmd
+  File Size                  : 154,456 bytes
+  Embedded Payload SHA-256   : ae2ab877db3dba4d9c5e8be77f9acb56898c89c89615e18d936edee90ac7defa
+  Embedded Payload Size      : 111,212 bytes (26 bundled files)
+
+Windows PowerShell Verification Command:
+  Get-FileHash .\C-more-6.8-EA9-MCP-InstallerV1.0.cmd -Algorithm SHA256
+
+Packaging Note (V1.0+):
+  No separate .zip archive is generated because the single-file self-extracting
+  installer (C-more-6.8-EA9-MCP-InstallerV1.0.cmd) already embeds and SHA-256
+  verifies the complete archive automatically before launching SmartInstaller.ps1.
+
+================================================================================
+COMPLETE REVISION HISTORY (V1.0)
+================================================================================
+
+--------------------------------------------------------------------------------
+VERSION 1.0 (2026-12-26) -- Production C-more 6.8 (EA9) MCP Server (Built on EA7 V5.1)
+--------------------------------------------------------------------------------
+File Names & SHA-256 Hashes:
+  * C-more-6.8-EA9-MCP-InstallerV1.0.cmd (154,456 bytes)
+      SHA-256          : 8e51c82f5ab8fb1f86d2d52df9a88cd75202ee9f5224c839f32a38c0a6afd5f5
+      Embedded Payload : ae2ab877db3dba4d9c5e8be77f9acb56898c89c89615e18d936edee90ac7defa
+  * C-more-6.8-EA9-MCP-InstallerV1.0-Revision-Notes--And-SHA256-Hashes.txt
+  * Standalone .zip    : Not generated (single-file .cmd only)
+
+Architecture & All EA7 V1.0-V5.1 Lessons Learned Applied to C-more 6.8 (EA9):
+  1. Full C-more EA9 Series Hardware, Protocol & Menu Knowledge Base:
+     - All 11 EA9 panel models verified from HMIType.ini & EA_.ini: EA9-T6CL-R,
+       EA9-T6CL (320x240), EA9-T7CL-R, EA9-T7CL (800x480), EA9-T8CL, EA9-T10CL,
+       EA9-T12CL (800x600), EA9-T10WCL (1024x600), EA9-T15CL-R, EA9-T15CL
+       (1024x768), and EA9-RHMI headless HDMI (1280x720), supporting Landscape
+       and Portrait layout planning.
+     - 21 verified EA9 PLC protocols from Driver\DEVICE.INI including Do-more
+       Ethernet (2510), Do-more Symbolic Ethernet (2511), Do-more Serial (2500/
+       2501), Productivity Ethernet (212), Modbus TCP (211), and EtherNet/IP
+       (409/415).
+     - Exact EA9 v6.8 PE RT_MENU command IDs (file.simulation=40325,
+       tool.tag_cross_reference=40395, database.tag_name=40396,
+       database.message=40397, database.event_manager=40398,
+       database.log_manager=40635, tool.runtime_memory=40552).
+  2. Direct Win32 Object Creation (50001..50255) -- Zero Drag-Drop Misses:
+     - EA9's Object List SysListView32 (40450) is owner-drawn with empty item
+       strings; instead of fragile scrolling/dragging, cmore_place_objects_batch
+       dispatches each object's native Win32 creation WM_COMMAND (50001..50255)
+       and clicks directly onto the 4K HiDPI-scaled Workspace canvas.
+  3. Native .NET WinForms ManagedPPG_EA*.dll Dialog Engine (Zero COM Deadlocks):
+     - Non-blocking WinForms button clicks (physical click_screen / BM_CLICK)
+       eliminating UIA Invoke() 60-second modal COM deadlocks.
+     - Scoped General-tab automation_id indexing that explicitly excludes
+       groupBox_General_Label descendants so object text, font, color, and
+       alignment never target disabled Label controls.
+     - Automated 128-swatch 16x8 color pickers, multiline '\n' captions, Font
+       Format Setting (bold + font_size), Numeric Total/Fractional Digits +
+       Leading Zeros (zero_fill), Dynamic Text dual-tag (trigger_tag +
+       string_tag), Frame Type ('None'/'Default'), Simulate=OFF, and automatic
+       'Tag Name - Add' (<INTERNAL>) handling.
+  4. Sub-Second (<1s) 1-Pixel Geometry via EA9 Docked Property List DataGridView:
+     - Anchors directly to the inner WinForms grid HWND (immune to UIA's +97px
+       DataGridView header offset bug on 250% DPI), enables Edit Mode=ON once,
+       and writes Left, Top, Width, Height via {F2}{HOME}+{END}<val>{ENTER}.
+  5. EA9 Two-Step Tag CSV Import/Export, Screen Option & Clean Coexistence:
+     - Verified 9-column EA9 Tag CSV schema, WinForms Export Tag Name Database
+       (40371), and EA9's two-step Import (#32770 Open FIRST -> WinForms Import).
+     - Double-click Screen Option background swatch (cid=1316) -> 128-swatch
+       Background Color picker, untitled startup #32770 filter, and isolated
+       'cmore-ea9-programmer' installation alongside EA7 & Do-more Designer.

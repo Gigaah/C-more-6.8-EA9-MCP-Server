@@ -1,0 +1,2960 @@
+"""Windows 11 UI Automation (UIA) + Win32 + .NET WinForms engine for C-more Programming Software Ver 6.8 (EA9 Series).
+
+Engineered from live EA-PGM.exe v6.81.0.0 4K@250% DPI probing and all V1.0-V5.1 EA7 lessons learned:
+- Per-Monitor V2 DPI awareness (SetProcessDpiAwarenessContext(-4))
+- Private WinDLL('user32') / WinDLL('kernel32') handles with explicit 64-bit argtypes & SendMessageTimeoutW
+- Direct Win32 WM_COMMAND dispatch to EA-PGM.exe's MFC main frame (including direct 50001..50255 HMI object creation!)
+- Enabled-leaf-first modal detection in get_active_dialog():
+    * Excludes MicrosoftWindowsTooltip / tooltips_class32 / SysShadow / transient popups
+    * Ignores EA9's untitled blank #32770 startup helper window (title == '' and 0 visible controls)
+    * Excludes WS_CHILD docked panes (Property List aid=661, Navigation aid=102, Object List aid=5007)
+    * Detects both Win32 #32770 modals and .NET WinForms (WindowsForms10.Window.*) dialogs/popups
+- Non-blocking WinForms button activation (PostMessageW BM_CLICK / physical click_screen — never COM-blocking .invoke()!)
+- Scoped WinForms ManagedPPG_EA*.dll object dialog configuration (excludes groupBox_General_Label descendants!)
+- Unified 128-swatch 16x8 color picker for both WinForms object color popups and Screen Option 'Background Color'
+- Sub-second 1-pixel Left, Top, Width, Height via EA9's docked WinForms Property List DataGridView ({F2}{HOME}+{END}<val>{ENTER})
+- Unoccluded PrintWindow (PW_RENDERFULLCONTENT) screenshot capture with 250% HiDPI logical crop
+"""
+
+from __future__ import annotations
+
+import abc
+import ctypes
+import io
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+class UIAutomationError(RuntimeError):
+    """Raised when a Windows UI Automation / Win32 / WinForms interaction fails."""
+
+
+class ElevationMismatchError(UIAutomationError):
+    """Raised when EA-PGM.exe runs elevated (Admin) while the MCP server is unelevated."""
+
+
+TRANSIENT_POPUP_CLASSES: set[str] = {
+    "#32768",
+    "tooltips_class32",
+    "microsoftwindowstooltip",
+    "thintwindow",
+    "tooltip",
+    "sysshadow",
+    "ime",
+    "msctfime ui",
+    "internet explorer_hidden",
+    "tapplication",
+    "tputilwindow",
+}
+
+
+MODELESS_TOOL_WINDOW_TITLES: set[str] = {
+    "property list",
+    "property",
+    "object layer list",
+    "navigation",
+    "object list",
+    "parts list",
+    "object help",
+}
+
+
+def _is_transient_class(class_name: str) -> bool:
+    low = (class_name or "").strip().lower()
+    return low in TRANSIENT_POPUP_CLASSES or "tooltip" in low or "hintwindow" in low
+
+
+def escape_pywinauto_keys(text: str, *, multiline: bool = False) -> str:
+    """Escape literal characters that pywinauto send_keys treats as modifiers, preserving spaces and optional '\\n'."""
+    norm = text.replace("\r\n", "\n").replace("\r", "\n")
+    special = {"+", "^", "%", "~", "(", ")", "{", "}"}
+    out: list[str] = []
+    for ch in norm:
+        if ch == "\n":
+            out.append("{ENTER}" if multiline else "{SPACE}")
+        elif ch in special:
+            out.append(f"{{{ch}}}")
+        elif ch == " ":
+            out.append("{SPACE}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", ctypes.c_long),
+        ("top", ctypes.c_long),
+        ("right", ctypes.c_long),
+        ("bottom", ctypes.c_long),
+    ]
+
+
+@dataclass
+class WindowInfo:
+    """Metadata describing a discovered Windows process/window."""
+
+    pid: int
+    handle: int
+    title: str
+    class_name: str = ""
+    process_name: str = ""
+    is_visible: bool = True
+    is_enabled: bool = True
+    elevated: bool | None = None
+    owner_handle: int = 0
+    rect: dict[str, int] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pid": self.pid,
+            "handle": self.handle,
+            "title": self.title,
+            "class_name": self.class_name,
+            "process_name": self.process_name,
+            "is_visible": self.is_visible,
+            "is_enabled": self.is_enabled,
+            "elevated": self.elevated,
+            "owner_handle": self.owner_handle,
+            "rect": dict(self.rect),
+        }
+
+
+@dataclass
+class ControlSpec:
+    """Flexible multi-strategy selector for locating a UIA/Win32/WinForms control."""
+
+    name: str | None = None
+    name_regex: str | None = None
+    automation_id: str | None = None
+    control_type: str | None = None
+    class_name: str | None = None
+    found_index: int = 0
+
+
+def init_windows_dpi_awareness() -> None:
+    """Enable Per-Monitor V2 DPI awareness on Windows 11 so UIA rects align with screen pixels."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.WinDLL("user32").SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
+        except Exception:
+            pass
+
+
+def is_pid_elevated(pid: int) -> bool | None:
+    """Check whether another Windows process PID is running elevated (Admin)."""
+    if sys.platform != "win32":
+        return None
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    TOKEN_QUERY = 0x0008
+    TokenElevation = 20
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not h_proc:
+        return None
+    try:
+        h_tok = ctypes.c_void_p()
+        if not advapi32.OpenProcessToken(h_proc, TOKEN_QUERY, ctypes.byref(h_tok)):
+            return None
+        try:
+            elev = ctypes.c_uint32(0)
+            ret_len = ctypes.c_uint32(0)
+            if not advapi32.GetTokenInformation(
+                h_tok, TokenElevation, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(ret_len)
+            ):
+                return None
+            return bool(elev.value)
+        finally:
+            kernel32.CloseHandle(h_tok)
+    finally:
+        kernel32.CloseHandle(h_proc)
+
+
+class UIABackend(abc.ABC):
+    """Abstract UI Automation backend for C-more Programming Software Ver 6.8 (EA9 Series)."""
+
+    @abc.abstractmethod
+    def find_cmore_window(self) -> WindowInfo | None:
+        """Locate the main EA-PGM.exe (Ver 6.8) MFC window."""
+
+    @abc.abstractmethod
+    def find_simulator_window(self) -> WindowInfo | None:
+        """Locate a running C-more EA9 Simulator (EA-Run.exe) window."""
+
+    @abc.abstractmethod
+    def launch_process(self, exe_path: str, args: list[str] | None = None, wait_seconds: float = 3.0) -> int:
+        """Launch a Windows executable and return its PID."""
+
+    @abc.abstractmethod
+    def maximize_window(self, handle: int) -> bool:
+        """Maximize a window (ShowWindow SW_MAXIMIZE)."""
+
+    @abc.abstractmethod
+    def bring_to_foreground(self, handle: int) -> bool:
+        """Bring a window to foreground so it is unoccluded."""
+
+    @abc.abstractmethod
+    def close_window(self, handle: int) -> bool:
+        """Send WM_CLOSE to a window or dialog."""
+
+    @abc.abstractmethod
+    def post_menu_command(self, handle: int, command_id: int) -> bool:
+        """Send WM_COMMAND to EA-PGM.exe main frame."""
+
+    @abc.abstractmethod
+    def send_keys(self, handle: int, keys: str, focus_first: bool = True) -> None:
+        """Send keystrokes to a window."""
+
+    @abc.abstractmethod
+    def get_active_dialog(self, main_handle: int, pid: int) -> WindowInfo | None:
+        """Detect the active enabled leaf modal dialog (ignoring tooltips, blank #32770 helper, and docked panes)."""
+
+    @abc.abstractmethod
+    def inspect_controls(
+        self,
+        handle: int,
+        *,
+        max_depth: int = 4,
+        max_controls: int = 120,
+        control_type_filter: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Inspect UIA controls inside a window or dialog."""
+
+    @abc.abstractmethod
+    def click_control(self, handle: int, spec: ControlSpec) -> dict[str, Any]:
+        """Click a control matching ControlSpec (non-blocking for WinForms modals)."""
+
+    @abc.abstractmethod
+    def set_control_text(self, handle: int, spec: ControlSpec, text: str) -> dict[str, Any]:
+        """Set text on an Edit/WinForms TextBox/ComboBox control matching ControlSpec."""
+
+    @abc.abstractmethod
+    def select_combo(
+        self,
+        handle: int,
+        spec: ControlSpec,
+        *,
+        item_text: str | None = None,
+        index: int | None = None,
+    ) -> dict[str, Any]:
+        """Deterministically select an item in a Win32 or WinForms ComboBox."""
+
+    @abc.abstractmethod
+    def set_tag_combo(self, handle: int, spec: ControlSpec, tag_name: str) -> dict[str, Any]:
+        """Set a Tag Name in a WinForms/Win32 Tag ComboBox (CB_SETCURSEL fast-path or Edit click + type + TAB)."""
+
+    @abc.abstractmethod
+    def click_screen(self, x: int, y: int, *, double: bool = False, right: bool = False) -> None:
+        """Click at physical screen coordinates (x, y)."""
+
+    @abc.abstractmethod
+    def drag_drop_screen(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        """Drag from (x1, y1) to (x2, y2) in physical screen coordinates."""
+
+    @abc.abstractmethod
+    def ensure_listview_item_visible(
+        self,
+        lv_handle: int,
+        *,
+        name: str | None = None,
+        name_prefix: str | None = None,
+        index: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Scroll a SysListView32 item into view via LVM_ENSUREVISIBLE and return its physical center."""
+
+    @abc.abstractmethod
+    def complete_file_dialog(
+        self,
+        dialog_handle: int,
+        file_path: str,
+        *,
+        mode: str = "open",
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        """Complete a Windows 11 #32770 Open or Save As file dialog."""
+
+    @abc.abstractmethod
+    def complete_winforms_tag_export_dialog(
+        self,
+        dialog_handle: int,
+        folder: str,
+        filename_stem: str,
+        *,
+        fmt: str = "CSV",
+        with_internal: bool = True,
+        with_unused: bool = False,
+    ) -> dict[str, Any]:
+        """Automate C-more EA9 v6.8's WinForms 'Export Tag Name Database' dialog."""
+
+    @abc.abstractmethod
+    def complete_winforms_tag_import_dialog(
+        self,
+        dialog_handle: int,
+        *,
+        device_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Automate C-more EA9 v6.8's WinForms 'Import Tag Name Database from Excel/CSV File' dialog."""
+
+    @abc.abstractmethod
+    def get_window_dpi_scale(self, handle: int) -> float:
+        """Return monitor_dpi / window_dpi virtualization scale (e.g. 2.5 on 4K 250% for DPI-unaware EA-PGM.exe)."""
+
+    @abc.abstractmethod
+    def configure_ea9_object_dialog(self, dialog_handle: int, spec: dict[str, Any]) -> dict[str, Any]:
+        """Deterministically populate General-tab fields on C-more EA9 v6.8 ManagedPPG_EA*.dll WinForms dialogs."""
+
+    @abc.abstractmethod
+    def set_grid_options(
+        self,
+        main_handle: int,
+        *,
+        snap_to_grid: bool | None = None,
+        display_grid: bool | None = None,
+    ) -> dict[str, Any]:
+        """Idempotently set View -> Snap Objects to Grid (40194) and Display Grid (40193) via GetMenuState."""
+
+    @abc.abstractmethod
+    def pick_ea9_color_swatch(self, main_handle: int, pid: int, swatch_index: int) -> bool:
+        """Select swatch 0..127 (16x8 grid) in an open EA9 WinForms color popup or 'Background Color' dialog."""
+
+    @abc.abstractmethod
+    def set_selected_object_geometry_via_property_list(
+        self,
+        main_handle: int,
+        pid: int,
+        *,
+        left: int,
+        top: int,
+        width: int,
+        height: int,
+    ) -> dict[str, Any]:
+        """Set exact 1-pixel Left, Top, Width, Height on the selected object via EA9's docked Property List (aid=661)."""
+
+    @abc.abstractmethod
+    def close_floating_property_panes(self, main_handle: int, pid: int) -> list[str]:
+        """Close floating undocked 'Property List' / 'Property' windows if any cover Navigation."""
+
+    @abc.abstractmethod
+    def read_dialog_message_text(self, dialog_handle: int) -> str:
+        """Read human-readable message text from a #32770 or WinForms error/warning modal."""
+
+    @abc.abstractmethod
+    def capture_screenshot(self, handle: int | None = None, output_path: str | None = None) -> bytes:
+        """Capture unoccluded PNG screenshot bytes of a window (or full screen if handle is None)."""
+
+
+@dataclass
+class _HwndCtrl:
+    """Lightweight Win32 child HWND snapshot enumerated in <0.5 ms via EnumChildWindows."""
+
+    hwnd: int
+    class_name: str
+    ctrl_id: int
+    text: str
+    enabled: bool
+    rect: _RECT
+
+
+class WindowsUIABackend(UIABackend):
+    """Production Windows 11 UIA + Win32 + WinForms implementation for C-more EA9 Ver 6.8."""
+
+    WM_CLOSE = 0x0010
+    WM_SETTEXT = 0x000C
+    WM_GETTEXT = 0x000D
+    WM_GETTEXTLENGTH = 0x000E
+    WM_COMMAND = 0x0111
+    WM_INITMENUPOPUP = 0x0117
+    BM_GETCHECK = 0x00F0
+    BM_CLICK = 0x00F5
+    MF_CHECKED = 0x0008
+    GWL_STYLE = -16
+    WS_CHILD = 0x40000000
+    LVM_GETITEMCOUNT = 0x1004
+    LVM_ENSUREVISIBLE = 0x1013
+    CB_GETCURSEL = 0x0147
+    CB_GETCOUNT = 0x0146
+    CB_GETLBTEXT = 0x0148
+    CB_GETLBTEXTLEN = 0x0149
+    CB_FINDSTRING = 0x014C
+    CB_SETCURSEL = 0x014E
+    CB_FINDSTRINGEXACT = 0x0158
+    CBN_SELCHANGE = 1
+    SW_RESTORE = 9
+    SW_MAXIMIZE = 3
+    SMTO_ABORTIFHUNG = 0x0002
+    PW_RENDERFULLCONTENT = 0x00000002
+
+    def __init__(self, timeout_seconds: float = 15.0) -> None:
+        self.timeout_seconds = timeout_seconds
+        init_windows_dpi_awareness()
+        self._user32 = ctypes.WinDLL("user32", use_last_error=True) if sys.platform == "win32" else None
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True) if sys.platform == "win32" else None
+        try:
+            self._shcore = ctypes.WinDLL("shcore", use_last_error=True) if sys.platform == "win32" else None
+        except Exception:
+            self._shcore = None
+        self._pid_elevated_cache: dict[int, bool | None] = {}
+
+    def get_window_dpi_scale(self, handle: int) -> float:
+        """Compute physical-to-logical DWM scale (e.g. 240 / 96 = 2.5 on 4K 250% DPI)."""
+        if sys.platform != "win32" or not self._user32 or not handle:
+            return 1.0
+        try:
+            win_dpi = int(self._user32.GetDpiForWindow(int(handle)) or 96)
+            mon_dpi = win_dpi
+            if self._shcore:
+                hmon = self._user32.MonitorFromWindow(int(handle), 2)
+                dx = ctypes.c_uint(0)
+                dy = ctypes.c_uint(0)
+                if hmon and self._shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(dx), ctypes.byref(dy)) == 0:
+                    if dx.value > 0:
+                        mon_dpi = int(dx.value)
+            if mon_dpi <= 0 or win_dpi <= 0:
+                return 1.0
+            scale = float(mon_dpi) / float(win_dpi)
+            return scale if scale >= 1.0 else 1.0
+        except Exception:
+            return 1.0
+
+    def _send_msg_timeout(self, hwnd: int, msg: int, wparam: int, lparam: int | str, timeout_ms: int = 3000) -> int:
+        if not self._user32:
+            return 0
+        res = ctypes.c_size_t(0)
+        if isinstance(lparam, str):
+            buf = ctypes.create_unicode_buffer(lparam)
+            lp = ctypes.addressof(buf)
+        else:
+            lp = int(lparam)
+        wp_mask = (1 << (ctypes.sizeof(ctypes.c_size_t) * 8)) - 1
+        ok = self._user32.SendMessageTimeoutW(
+            ctypes.c_void_p(int(hwnd)),
+            ctypes.c_uint(int(msg)),
+            ctypes.c_size_t(int(wparam) & wp_mask),
+            ctypes.c_size_t(int(lp) & wp_mask),
+            ctypes.c_uint(self.SMTO_ABORTIFHUNG),
+            ctypes.c_uint(int(timeout_ms)),
+            ctypes.byref(res),
+        )
+        if not ok:
+            return -1
+        val = int(res.value)
+        # Convert 32-bit/64-bit unsigned -1 (CB_ERR / LB_ERR = 0xFFFFFFFF or 0xFFFFFFFFFFFFFFFF) to signed -1!
+        if val in (0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+            return -1
+        return val
+
+    def _get_desktop(self):
+        from pywinauto import Desktop
+        return Desktop(backend="uia")
+
+    def _window_from_handle(self, handle: int):
+        from pywinauto.controls.uiawrapper import UIAWrapper
+        from pywinauto.uia_element_info import UIAElementInfo
+        return UIAWrapper(UIAElementInfo(handle_or_elem=int(handle)))
+
+    def _window_info_from_wrapper(self, w, process_name: str = "") -> WindowInfo:
+        r = w.rectangle()
+        pid = int(w.process_id())
+        owner = 0
+        if self._user32 and w.handle:
+            try:
+                owner = int(self._user32.GetWindow(int(w.handle), 4))
+            except Exception:
+                owner = 0
+        return WindowInfo(
+            pid=pid,
+            handle=int(w.handle),
+            title=str(w.window_text() or ""),
+            class_name=str(w.class_name() or ""),
+            process_name=process_name,
+            is_visible=bool(w.is_visible()),
+            is_enabled=bool(w.is_enabled()),
+            elevated=is_pid_elevated(pid),
+            owner_handle=owner,
+            rect={"left": r.left, "top": r.top, "right": r.right, "bottom": r.bottom},
+        )
+
+    def _find_pids_by_exe(self, exe_name: str) -> set[int]:
+        if sys.platform != "win32":
+            return set()
+        try:
+            out = subprocess.check_output(
+                ["tasklist", "/FI", f"IMAGENAME eq {exe_name}", "/FO", "CSV", "/NH"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+            pids: set[int] = set()
+            for line in out.splitlines():
+                parts = [p.strip().strip('"') for p in line.split(",")]
+                if len(parts) >= 2 and parts[0].lower() == exe_name.lower():
+                    try:
+                        pids.add(int(parts[1]))
+                    except ValueError:
+                        pass
+            return pids
+        except Exception:
+            return set()
+
+    def _enum_child_hwnds(self, parent_hwnd: int) -> list[tuple[int, str, int]]:
+        """Enumerate Win32 child HWNDs returning [(hwnd, class_name, ctrl_id)]."""
+        if not self._user32:
+            return []
+        found: list[tuple[int, str, int]] = []
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def _cb(hwnd: int, _lparam: int) -> bool:
+            cls_buf = ctypes.create_unicode_buffer(128)
+            self._user32.GetClassNameW(hwnd, cls_buf, 128)
+            cid = int(self._user32.GetDlgCtrlID(hwnd))
+            found.append((int(hwnd), cls_buf.value, cid))
+            return True
+
+        self._user32.EnumChildWindows(int(parent_hwnd), WNDENUMPROC(_cb), 0)
+        return found
+
+    def _window_info_from_hwnd(self, hwnd: int, *, pid: int | None = None, process_name: str = "EA-PGM.exe") -> WindowInfo:
+        """Build WindowInfo directly from Win32 HWND in <0.05 ms."""
+        h = int(hwnd)
+        if not self._user32:
+            return WindowInfo(pid=pid or 0, handle=h, title="", class_name="", process_name=process_name)
+        if pid is None:
+            wpid = ctypes.c_ulong(0)
+            self._user32.GetWindowThreadProcessId(h, ctypes.byref(wpid))
+            pid = int(wpid.value)
+        cbuf = ctypes.create_unicode_buffer(128)
+        self._user32.GetClassNameW(h, cbuf, 128)
+        tbuf = ctypes.create_unicode_buffer(512)
+        self._user32.GetWindowTextW(h, tbuf, 512)
+        rc = _RECT()
+        self._user32.GetWindowRect(h, ctypes.byref(rc))
+        owner = int(self._user32.GetWindow(h, 4) or 0)
+        if pid not in self._pid_elevated_cache:
+            self._pid_elevated_cache[pid] = is_pid_elevated(pid)
+        return WindowInfo(
+            pid=pid,
+            handle=h,
+            title=tbuf.value,
+            class_name=cbuf.value,
+            process_name=process_name,
+            is_visible=bool(self._user32.IsWindowVisible(h)),
+            is_enabled=bool(self._user32.IsWindowEnabled(h)),
+            elevated=self._pid_elevated_cache[pid],
+            owner_handle=owner,
+            rect={"left": rc.left, "top": rc.top, "right": rc.right, "bottom": rc.bottom},
+        )
+
+    def _enum_hwnd_controls(self, parent_hwnd: int, *, visible_only: bool = True) -> list[_HwndCtrl]:
+        """Enumerate child HWNDs with class, text, enabled state, and screen rect in <0.5 ms."""
+        if not self._user32 or not parent_hwnd:
+            return []
+        out: list[_HwndCtrl] = []
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def _cb(hwnd: int, _lp: int) -> bool:
+            h = int(hwnd)
+            if visible_only and not self._user32.IsWindowVisible(h):
+                return True
+            cbuf = ctypes.create_unicode_buffer(128)
+            self._user32.GetClassNameW(h, cbuf, 128)
+            tbuf = ctypes.create_unicode_buffer(256)
+            self._user32.GetWindowTextW(h, tbuf, 256)
+            cid = int(self._user32.GetDlgCtrlID(h))
+            en = bool(self._user32.IsWindowEnabled(h))
+            rc = _RECT()
+            self._user32.GetWindowRect(h, ctypes.byref(rc))
+            out.append(_HwndCtrl(hwnd=h, class_name=cbuf.value, ctrl_id=cid, text=tbuf.value, enabled=en, rect=rc))
+            return True
+
+        self._user32.EnumChildWindows(int(parent_hwnd), WNDENUMPROC(_cb), 0)
+        return out
+
+    def _get_hwnd_text(self, hwnd: int) -> str:
+        if not self._user32 or not hwnd:
+            return ""
+        tlen = self._send_msg_timeout(int(hwnd), self.WM_GETTEXTLENGTH, 0, 0)
+        if tlen > 0:
+            buf = ctypes.create_unicode_buffer(tlen + 4)
+            self._send_msg_timeout(int(hwnd), self.WM_GETTEXT, tlen + 2, ctypes.addressof(buf))
+            if buf.value:
+                return buf.value
+        tbuf = ctypes.create_unicode_buffer(256)
+        self._user32.GetWindowTextW(int(hwnd), tbuf, 256)
+        return tbuf.value
+
+    def find_cmore_window(self) -> WindowInfo | None:
+        """Locate EA-PGM.exe Ver 6.8 main MFC window (never mistaking an EA7 Ver2.x window if both run)."""
+        if self._user32:
+            ver6_matches: list[int] = []
+            generic_matches: list[int] = []
+            WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+            def _fast_cb(hwnd: int, _lp: int) -> bool:
+                h = int(hwnd)
+                if not self._user32.IsWindowVisible(h):
+                    return True
+                tbuf = ctypes.create_unicode_buffer(512)
+                self._user32.GetWindowTextW(h, tbuf, 512)
+                ttl = tbuf.value
+                if "C-more" not in ttl:
+                    return True
+                # Never grab an EA7 Ver2.x instance!
+                if "(Ver2." in ttl:
+                    return True
+                cbuf = ctypes.create_unicode_buffer(128)
+                self._user32.GetClassNameW(h, cbuf, 128)
+                cls = cbuf.value
+                if _is_transient_class(cls) or not cls.startswith("Afx:"):
+                    return True
+                rc = _RECT()
+                self._user32.GetWindowRect(h, ctypes.byref(rc))
+                if (rc.right - rc.left) > 200 and (rc.bottom - rc.top) > 200:
+                    if "(Ver6" in ttl or "C-more Programming Software" in ttl:
+                        ver6_matches.append(h)
+                    elif ttl.strip() == "C-more":
+                        generic_matches.append(h)
+                return True
+
+            self._user32.EnumWindows(WNDENUMPROC(_fast_cb), 0)
+            if ver6_matches:
+                return self._window_info_from_hwnd(ver6_matches[0], process_name="EA-PGM.exe")
+            if generic_matches:
+                return self._window_info_from_hwnd(generic_matches[0], process_name="EA-PGM.exe")
+
+        pids = self._find_pids_by_exe("EA-PGM.exe")
+        if not pids or not self._user32:
+            return None
+        matched_pid: list[tuple[int, int]] = []
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def _pid_cb(hwnd: int, _lp: int) -> bool:
+            h = int(hwnd)
+            if not self._user32.IsWindowVisible(h):
+                return True
+            wpid = ctypes.c_ulong(0)
+            self._user32.GetWindowThreadProcessId(h, ctypes.byref(wpid))
+            if int(wpid.value) not in pids:
+                return True
+            cbuf = ctypes.create_unicode_buffer(128)
+            self._user32.GetClassNameW(h, cbuf, 128)
+            if _is_transient_class(cbuf.value) or not cbuf.value.startswith("Afx:"):
+                return True
+            tbuf = ctypes.create_unicode_buffer(512)
+            self._user32.GetWindowTextW(h, tbuf, 512)
+            if "(Ver2." in tbuf.value:
+                return True
+            rc = _RECT()
+            self._user32.GetWindowRect(h, ctypes.byref(rc))
+            if (rc.right - rc.left) > 200 and (rc.bottom - rc.top) > 200:
+                matched_pid.append((h, int(wpid.value)))
+                return False
+            return True
+
+        self._user32.EnumWindows(WNDENUMPROC(_pid_cb), 0)
+        if matched_pid:
+            return self._window_info_from_hwnd(matched_pid[0][0], pid=matched_pid[0][1], process_name="EA-PGM.exe")
+        return None
+
+    def find_simulator_window(self) -> WindowInfo | None:
+        pids = self._find_pids_by_exe("EA-Run.exe")
+        if not pids:
+            return None
+        if self._user32:
+            found: list[tuple[int, int]] = []
+            WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+            def _sim_cb(hwnd: int, _lp: int) -> bool:
+                h = int(hwnd)
+                if not self._user32.IsWindowVisible(h):
+                    return True
+                wpid = ctypes.c_ulong(0)
+                self._user32.GetWindowThreadProcessId(h, ctypes.byref(wpid))
+                if int(wpid.value) not in pids:
+                    return True
+                cbuf = ctypes.create_unicode_buffer(128)
+                self._user32.GetClassNameW(h, cbuf, 128)
+                if _is_transient_class(cbuf.value):
+                    return True
+                rc = _RECT()
+                self._user32.GetWindowRect(h, ctypes.byref(rc))
+                if (rc.right - rc.left) > 80 and (rc.bottom - rc.top) > 80:
+                    found.append((h, int(wpid.value)))
+                    return False
+                return True
+
+            self._user32.EnumWindows(WNDENUMPROC(_sim_cb), 0)
+            if found:
+                return self._window_info_from_hwnd(found[0][0], pid=found[0][1], process_name="EA-Run.exe")
+        return None
+
+    def launch_process(self, exe_path: str, args: list[str] | None = None, wait_seconds: float = 3.0) -> int:
+        cmd = [str(exe_path)] + list(args or [])
+        proc = subprocess.Popen(cmd, cwd=str(Path(exe_path).parent))
+        if wait_seconds > 0:
+            time.sleep(wait_seconds)
+        return int(proc.pid)
+
+    def maximize_window(self, handle: int) -> bool:
+        if not self._user32 or not handle:
+            return False
+        return bool(self._user32.ShowWindow(int(handle), self.SW_MAXIMIZE))
+
+    def bring_to_foreground(self, handle: int) -> bool:
+        if not self._user32 or not handle:
+            return False
+        hwnd = int(handle)
+        try:
+            if self._user32.IsIconic(hwnd):
+                self._user32.ShowWindow(hwnd, self.SW_RESTORE)
+            if int(self._user32.GetForegroundWindow() or 0) == hwnd:
+                return True
+            fg = self._user32.GetForegroundWindow()
+            cur_tid = self._kernel32.GetCurrentThreadId() if self._kernel32 else 0
+            fg_tid = self._user32.GetWindowThreadProcessId(fg, None) if fg else 0
+            attached = False
+            if fg_tid and cur_tid and fg_tid != cur_tid:
+                attached = bool(self._user32.AttachThreadInput(cur_tid, fg_tid, True))
+            try:
+                self._user32.BringWindowToTop(hwnd)
+                self._user32.SetForegroundWindow(hwnd)
+            finally:
+                if attached:
+                    self._user32.AttachThreadInput(cur_tid, fg_tid, False)
+            # Windows 11 background-process SetForegroundWindow lock fallback:
+            # pressing a dummy Alt (VK_MENU=0x12) keyup/keydown unlocks SetForegroundWindow for our input thread!
+            if int(self._user32.GetForegroundWindow() or 0) != hwnd:
+                self._user32.keybd_event(0x12, 0, 0, 0)       # ALT down
+                self._user32.keybd_event(0x12, 0, 0x0002, 0)  # ALT up
+                self._user32.BringWindowToTop(hwnd)
+                self._user32.SetForegroundWindow(hwnd)
+            return int(self._user32.GetForegroundWindow() or 0) == hwnd
+        except Exception:
+            return False
+
+    def close_window(self, handle: int) -> bool:
+        if not self._user32 or not handle:
+            return False
+        return bool(self._user32.PostMessageW(int(handle), self.WM_CLOSE, 0, 0))
+
+    def post_menu_command(self, handle: int, command_id: int) -> bool:
+        if not self._user32:
+            raise UIAutomationError("Win32 user32 not available on this platform.")
+        return bool(self._user32.PostMessageW(int(handle), self.WM_COMMAND, int(command_id), 0))
+
+    def send_keys(self, handle: int, keys: str, focus_first: bool = True) -> None:
+        from pywinauto.keyboard import send_keys as pwa_send_keys
+        if focus_first:
+            self.bring_to_foreground(handle)
+            try:
+                self._window_from_handle(handle).set_focus()
+            except Exception:
+                pass
+            time.sleep(0.12)
+        pwa_send_keys(keys, pause=0.03, with_spaces=True)
+
+    def get_active_dialog(self, main_handle: int, pid: int) -> WindowInfo | None:
+        """Return the active enabled leaf modal dialog in <0.5 ms (Win32 #32770 + EA9 .NET WinForms modals)."""
+        if not self._user32:
+            return None
+        seen_hwnds: set[int] = {int(main_handle)}
+        candidates: list[tuple[int, WindowInfo]] = []
+
+        def _consider_hwnd(h: int, base_priority: int, *, must_be_top_level: bool = False) -> None:
+            if not h or h in seen_hwnds or not self._user32.IsWindowVisible(h):
+                return
+            style = int(self._user32.GetWindowLongW(h, self.GWL_STYLE))
+            if style & self.WS_CHILD:
+                return
+            # Exclude any HWND hosted inside a docked pane of main_handle (e.g. WinForms Property List host HWND at (0,1210,625,1998))!
+            parent_h = int(self._user32.GetParent(h) or 0)
+            if parent_h and parent_h != int(main_handle):
+                return
+            if must_be_top_level and parent_h != 0:
+                return
+            cbuf = ctypes.create_unicode_buffer(128)
+            self._user32.GetClassNameW(h, cbuf, 128)
+            cls = cbuf.value
+            if _is_transient_class(cls) or cls.startswith("Afx:"):
+                return
+            tbuf = ctypes.create_unicode_buffer(512)
+            self._user32.GetWindowTextW(h, tbuf, 512)
+            ttl = tbuf.value
+            if ttl.strip().lower() in MODELESS_TOOL_WINDOW_TITLES:
+                return
+            # EA9 v6.8 spawns a persistent untitled #32770 splash/helper window at startup (title == '', only Static copyright text).
+            # Real modal dialogs ALWAYS have a window title OR interactive child controls (Button/Edit/ComboBox)!
+            if cls == "#32770" and not ttl.strip():
+                vis_children = self._enum_hwnd_controls(h, visible_only=True)
+                has_interactive = any(
+                    c.class_name.lower() in ("button", "edit", "combobox", "syslistview32")
+                    for c in vis_children
+                )
+                if not has_interactive:
+                    return
+            # Untitled WinForms windows inside main_handle are hosted dock panels, never standalone modals
+            if cls.startswith("WindowsForms10.") and not ttl.strip() and parent_h != 0:
+                return
+            rc = _RECT()
+            if not self._user32.GetWindowRect(h, ctypes.byref(rc)):
+                return
+            rw = rc.right - rc.left
+            rh = rc.bottom - rc.top
+            if rw < 40 or rh < 20:
+                return
+            seen_hwnds.add(h)
+            is_en = bool(self._user32.IsWindowEnabled(h))
+            owner = int(self._user32.GetWindow(h, 4) or 0)
+            if int(pid) not in self._pid_elevated_cache:
+                self._pid_elevated_cache[int(pid)] = is_pid_elevated(int(pid))
+            info = WindowInfo(
+                pid=int(pid),
+                handle=h,
+                title=ttl,
+                class_name=cls,
+                process_name="EA-PGM.exe",
+                is_visible=True,
+                is_enabled=is_en,
+                elevated=self._pid_elevated_cache[int(pid)],
+                owner_handle=owner,
+                rect={"left": rc.left, "top": rc.top, "right": rc.right, "bottom": rc.bottom},
+            )
+            score = base_priority
+            if is_en:
+                score += 100
+            if cls == "#32770":
+                score += 25
+            elif "Tag Name - Add" in ttl:
+                score += 22
+            candidates.append((score, info))
+
+        z_idx = [0]
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def _top_cb(hwnd: int, _lp: int) -> bool:
+            h = int(hwnd)
+            if h == int(main_handle) or not self._user32.IsWindowVisible(h):
+                return True
+            wpid = ctypes.c_ulong(0)
+            self._user32.GetWindowThreadProcessId(h, ctypes.byref(wpid))
+            if int(wpid.value) != int(pid):
+                return True
+            idx = z_idx[0]
+            z_idx[0] += 1
+            _consider_hwnd(h, base_priority=50 - min(idx, 40))
+            return True
+
+        self._user32.EnumWindows(WNDENUMPROC(_top_cb), 0)
+
+        if main_handle:
+            for ch_hwnd, ch_cls, _cid in self._enum_child_hwnds(int(main_handle)):
+                if ch_cls == "#32770" or ch_cls.startswith("Tfrm"):
+                    _consider_hwnd(ch_hwnd, base_priority=65)
+
+        if not candidates:
+            return None
+
+        enabled = [pair for pair in candidates if pair[1].is_enabled]
+        pool = enabled if enabled else candidates
+        pool.sort(key=lambda pair: pair[0], reverse=True)
+        return pool[0][1]
+
+    def inspect_controls(
+        self,
+        handle: int,
+        *,
+        max_depth: int = 4,
+        max_controls: int = 120,
+        control_type_filter: str | None = None,
+    ) -> list[dict[str, Any]]:
+        root = self._window_from_handle(handle)
+        rr = root.rectangle()
+        results: list[dict[str, Any]] = []
+
+        def _walk(node, depth: int) -> None:
+            if depth > max_depth or len(results) >= max_controls:
+                return
+            try:
+                children = node.children()
+            except Exception:
+                return
+            for c in children:
+                if len(results) >= max_controls:
+                    return
+                try:
+                    ct = str(c.element_info.control_type or "")
+                    aid = str(c.element_info.automation_id or "")
+                    cls = str(c.class_name() or "")
+                    name = str(c.window_text() or "")
+                    if not control_type_filter or ct.lower() == control_type_filter.lower():
+                        r = c.rectangle()
+                        cx = (r.left + r.right) // 2
+                        cy = (r.top + r.bottom) // 2
+                        results.append(
+                            {
+                                "depth": depth,
+                                "control_type": ct,
+                                "name": name,
+                                "automation_id": aid,
+                                "class_name": cls,
+                                "handle": int(c.handle) if c.handle else 0,
+                                "is_visible": bool(c.is_visible()),
+                                "is_enabled": bool(c.is_enabled()),
+                                "center_x": cx,
+                                "center_y": cy,
+                                "rel_center_x": cx - rr.left,
+                                "rel_center_y": cy - rr.top,
+                                "rect": {"left": r.left, "top": r.top, "right": r.right, "bottom": r.bottom},
+                            }
+                        )
+                    _walk(c, depth + 1)
+                except Exception:
+                    continue
+
+        _walk(root, 1)
+        return results
+
+    def _resolve_control(self, handle: int, spec: ControlSpec):
+        root = self._window_from_handle(handle)
+        matches = []
+        name_re = re.compile(spec.name_regex, re.IGNORECASE) if spec.name_regex else None
+
+        for d in root.descendants():
+            try:
+                ct = str(d.element_info.control_type or "")
+                aid = str(d.element_info.automation_id or "")
+                cls = str(d.class_name() or "")
+                name = str(d.window_text() or "")
+                if aid == "DropDown" and spec.automation_id != "DropDown":
+                    continue
+                if spec.control_type and ct.lower() != spec.control_type.lower():
+                    continue
+                if spec.automation_id and aid != spec.automation_id:
+                    continue
+                if spec.class_name and cls.lower() != spec.class_name.lower():
+                    continue
+                if spec.name is not None and name.strip().lower() != spec.name.strip().lower():
+                    continue
+                if name_re and not name_re.search(name):
+                    continue
+                if not d.is_visible():
+                    continue
+                matches.append(d)
+            except Exception:
+                continue
+
+        if not matches:
+            raise UIAutomationError(f"Control not found matching {spec!r} in hwnd={handle}")
+        idx = min(max(0, spec.found_index), len(matches) - 1)
+        return matches[idx]
+
+    @staticmethod
+    def _is_button_class(cls: str) -> bool:
+        low = (cls or "").lower()
+        return low in ("button", "tbutton", "tbitbtn") or ".button." in low
+
+    def click_control(self, handle: int, spec: ControlSpec) -> dict[str, Any]:
+        """Click a Win32 or WinForms control without blocking on modal COM Invoke()!"""
+        if (
+            self._user32
+            and (spec.control_type is None or spec.control_type.lower() == "button")
+            and (spec.name is not None or spec.automation_id is not None)
+            and spec.name_regex is None
+        ):
+            want_name = spec.name.strip().lower().replace("&", "") if spec.name is not None else None
+            matches: list[_HwndCtrl] = []
+            for c in self._enum_hwnd_controls(handle, visible_only=True):
+                if not self._is_button_class(c.class_name):
+                    continue
+                if spec.class_name and c.class_name.lower() != spec.class_name.lower():
+                    continue
+                if spec.automation_id and str(c.ctrl_id) != spec.automation_id:
+                    continue
+                if want_name is not None:
+                    cname = c.text.strip().lower().replace("&", "")
+                    if cname != want_name:
+                        continue
+                matches.append(c)
+            if matches:
+                chosen = matches[min(max(0, spec.found_index), len(matches) - 1)]
+                if ".button." in chosen.class_name.lower():
+                    self.bring_to_foreground(handle)
+                    cx = (chosen.rect.left + chosen.rect.right) // 2
+                    cy = (chosen.rect.top + chosen.rect.bottom) // 2
+                    self.click_screen(cx, cy)
+                    method = "winforms_screen_click"
+                else:
+                    self._user32.PostMessageW(int(chosen.hwnd), self.BM_CLICK, 0, 0)
+                    method = "win32_bm_click"
+                return {
+                    "clicked": True,
+                    "method": method,
+                    "name": chosen.text,
+                    "control_type": "Button",
+                    "automation_id": str(chosen.ctrl_id),
+                }
+
+        ctrl = self._resolve_control(handle, spec)
+        cls = str(ctrl.class_name() or "")
+        # CRITICAL EA9 FIX: NEVER call ctrl.invoke() on WinForms controls — Invoke() blocks synchronously
+        # across COM for 60s when clicking the button spawns a modal child #32770 or WinForms dialog!
+        if "windowsforms" in cls.lower():
+            self.bring_to_foreground(handle)
+            r = ctrl.rectangle()
+            self.click_screen((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+            method = "winforms_uia_screen_click"
+        else:
+            try:
+                ctrl.invoke()
+                method = "invoke"
+            except Exception:
+                r = ctrl.rectangle()
+                self.bring_to_foreground(handle)
+                self.click_screen((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+                method = "screen_click"
+        return {
+            "clicked": True,
+            "method": method,
+            "name": str(ctrl.window_text() or ""),
+            "control_type": str(ctrl.element_info.control_type or ""),
+            "automation_id": str(ctrl.element_info.automation_id or ""),
+        }
+
+    def set_control_text(self, handle: int, spec: ControlSpec, text: str) -> dict[str, Any]:
+        ctrl = self._resolve_control(handle, spec)
+        cls = str(ctrl.class_name() or "").lower()
+        ct = str(ctrl.element_info.control_type or "").lower()
+        if "combobox" in cls or ct == "combobox":
+            return self.set_tag_combo(handle, spec, text)
+        try:
+            ctrl.set_edit_text(text)
+            method = "set_edit_text"
+        except Exception:
+            ch = int(ctrl.handle or 0)
+            if ch and self._user32:
+                self._send_msg_timeout(ch, self.WM_SETTEXT, 0, text)
+                method = "wm_settext"
+            else:
+                self.bring_to_foreground(handle)
+                r = ctrl.rectangle()
+                self.click_screen((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+                time.sleep(0.08)
+                from pywinauto.keyboard import send_keys as pwa_send_keys
+                pwa_send_keys("{HOME}+{END}{BACKSPACE}" + escape_pywinauto_keys(text), pause=0.02)
+                method = "click_and_keys"
+        return {
+            "set": True,
+            "method": method,
+            "text": text,
+            "automation_id": str(ctrl.element_info.automation_id or ""),
+        }
+
+    def _select_combo_hwnd_text(self, cb_hwnd: int, item_text: str) -> int:
+        """Select item_text in a Win32 or WinForms ComboBox HWND via CB_FINDSTRINGEXACT / CB_FINDSTRING + CB_SETCURSEL."""
+        if not self._user32 or not cb_hwnd:
+            return -1
+        idx = self._send_msg_timeout(cb_hwnd, self.CB_FINDSTRINGEXACT, -1, item_text)
+        if idx < 0:
+            idx = self._send_msg_timeout(cb_hwnd, self.CB_FINDSTRING, -1, item_text)
+        if idx < 0:
+            count = self._send_msg_timeout(cb_hwnd, self.CB_GETCOUNT, 0, 0)
+            needle = item_text.strip().lower()
+            for i in range(max(0, count)):
+                tlen = self._send_msg_timeout(cb_hwnd, self.CB_GETLBTEXTLEN, i, 0)
+                if tlen > 0:
+                    buf = ctypes.create_unicode_buffer(tlen + 2)
+                    self._send_msg_timeout(cb_hwnd, self.CB_GETLBTEXT, i, ctypes.addressof(buf))
+                    if needle in buf.value.lower():
+                        idx = i
+                        break
+        if idx >= 0:
+            self._send_msg_timeout(cb_hwnd, self.CB_SETCURSEL, idx, 0)
+            parent_h = int(self._user32.GetParent(cb_hwnd) or 0)
+            cid = int(self._user32.GetDlgCtrlID(cb_hwnd) or 0)
+            if parent_h:
+                wparam = ((self.CBN_SELCHANGE & 0xFFFF) << 16) | (cid & 0xFFFF)
+                self._send_msg_timeout(parent_h, self.WM_COMMAND, wparam, cb_hwnd)
+            for ch_h, ch_cls, _ch_cid in self._enum_child_hwnds(cb_hwnd):
+                if "edit" in ch_cls.lower():
+                    tlen = self._send_msg_timeout(cb_hwnd, self.CB_GETLBTEXTLEN, idx, 0)
+                    actual = item_text
+                    if tlen > 0:
+                        buf = ctypes.create_unicode_buffer(tlen + 2)
+                        self._send_msg_timeout(cb_hwnd, self.CB_GETLBTEXT, idx, ctypes.addressof(buf))
+                        actual = buf.value
+                    self._send_msg_timeout(ch_h, self.WM_SETTEXT, 0, actual)
+                    break
+        return idx
+
+    def select_combo(
+        self,
+        handle: int,
+        spec: ControlSpec,
+        *,
+        item_text: str | None = None,
+        index: int | None = None,
+    ) -> dict[str, Any]:
+        """Deterministic Win32/WinForms CB_SETCURSEL + CBN_SELCHANGE selector."""
+        ctrl = self._resolve_control(handle, spec)
+        cb_hwnd = int(ctrl.handle or 0)
+        selected_idx: int | None = index
+        selected_label = item_text or ""
+
+        if cb_hwnd and self._user32:
+            count = self._send_msg_timeout(cb_hwnd, self.CB_GETCOUNT, 0, 0)
+            if selected_idx is None and item_text is not None:
+                idx_found = self._select_combo_hwnd_text(cb_hwnd, item_text)
+                if idx_found >= 0:
+                    tlen = self._send_msg_timeout(cb_hwnd, self.CB_GETLBTEXTLEN, idx_found, 0)
+                    if tlen > 0:
+                        buf = ctypes.create_unicode_buffer(tlen + 2)
+                        self._send_msg_timeout(cb_hwnd, self.CB_GETLBTEXT, idx_found, ctypes.addressof(buf))
+                        selected_label = buf.value
+                    return {
+                        "selected": True,
+                        "method": "win32_cb_setcursel",
+                        "index": idx_found,
+                        "text": selected_label,
+                        "item_count": count,
+                    }
+
+            if selected_idx is not None and selected_idx >= 0:
+                self._send_msg_timeout(cb_hwnd, self.CB_SETCURSEL, selected_idx, 0)
+                parent_hwnd = int(self._user32.GetParent(cb_hwnd) or handle)
+                ctrl_id = int(self._user32.GetDlgCtrlID(cb_hwnd) or 0)
+                wparam = ((self.CBN_SELCHANGE & 0xFFFF) << 16) | (ctrl_id & 0xFFFF)
+                self._send_msg_timeout(parent_hwnd, self.WM_COMMAND, wparam, cb_hwnd)
+                tlen = self._send_msg_timeout(cb_hwnd, self.CB_GETLBTEXTLEN, selected_idx, 0)
+                if tlen > 0:
+                    buf = ctypes.create_unicode_buffer(tlen + 2)
+                    self._send_msg_timeout(cb_hwnd, self.CB_GETLBTEXT, selected_idx, ctypes.addressof(buf))
+                    selected_label = buf.value
+                return {
+                    "selected": True,
+                    "method": "win32_cb_setcursel",
+                    "index": selected_idx,
+                    "text": selected_label,
+                    "item_count": count,
+                }
+
+        try:
+            target = index if index is not None else item_text
+            ctrl.select(target)
+            return {"selected": True, "method": "uia_select", "index": index, "text": str(target)}
+        except Exception as exc:
+            raise UIAutomationError(
+                f"Failed to select combo item (text={item_text!r}, index={index!r}): {exc}"
+            ) from exc
+
+    def set_tag_combo(self, handle: int, spec: ControlSpec, tag_name: str) -> dict[str, Any]:
+        """Set a Tag Name in an EA9 WinForms comboBox_TagSelect (CB_SETCURSEL fast-path or Edit click + type + TAB)."""
+        ctrl = self._resolve_control(handle, spec)
+        cb_hwnd = int(ctrl.handle or 0)
+        if cb_hwnd and self._user32 and self._select_combo_hwnd_text(cb_hwnd, tag_name) >= 0:
+            return {
+                "set": True,
+                "method": "win32_cb_setcursel",
+                "tag_name": tag_name,
+                "automation_id": str(ctrl.element_info.automation_id or ""),
+            }
+        self.bring_to_foreground(handle)
+        r = ctrl.rectangle()
+        click_x = r.left + max(15, (r.right - r.left) // 3)
+        click_y = (r.top + r.bottom) // 2
+        self.click_screen(click_x, click_y)
+        time.sleep(0.08)
+        from pywinauto.keyboard import send_keys as pwa_send_keys
+        pwa_send_keys("{HOME}+{END}{BACKSPACE}" + escape_pywinauto_keys(tag_name) + "{TAB}", pause=0.02)
+        return {
+            "set": True,
+            "method": "tag_combo_click_keys_tab",
+            "tag_name": tag_name,
+            "automation_id": str(ctrl.element_info.automation_id or ""),
+        }
+
+    def click_screen(self, x: int, y: int, *, double: bool = False, right: bool = False) -> None:
+        if self._user32:
+            ix, iy = int(x), int(y)
+            self._user32.SetCursorPos(ix, iy)
+            time.sleep(0.015)
+            down_flag = 0x0008 if right else 0x0002
+            up_flag = 0x0010 if right else 0x0004
+            self._user32.mouse_event(down_flag, 0, 0, 0, 0)
+            time.sleep(0.015)
+            self._user32.mouse_event(up_flag, 0, 0, 0, 0)
+            if double and not right:
+                time.sleep(0.04)
+                self._user32.mouse_event(down_flag, 0, 0, 0, 0)
+                time.sleep(0.015)
+                self._user32.mouse_event(up_flag, 0, 0, 0, 0)
+            time.sleep(0.015)
+            return
+        from pywinauto import mouse
+        if right:
+            mouse.right_click(coords=(int(x), int(y)))
+        elif double:
+            mouse.double_click(coords=(int(x), int(y)))
+        else:
+            mouse.click(coords=(int(x), int(y)))
+
+    def drag_drop_screen(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        if self._user32:
+            ix1, iy1, ix2, iy2 = int(x1), int(y1), int(x2), int(y2)
+            self._user32.SetCursorPos(ix1, iy1)
+            time.sleep(0.015)
+            self._user32.mouse_event(0x0002, 0, 0, 0, 0)
+            time.sleep(0.03)
+            self._user32.SetCursorPos((ix1 + ix2) // 2, (iy1 + iy2) // 2)
+            time.sleep(0.025)
+            self._user32.SetCursorPos(ix2, iy2)
+            time.sleep(0.03)
+            self._user32.mouse_event(0x0004, 0, 0, 0, 0)
+            time.sleep(0.015)
+            return
+        from pywinauto import mouse
+        mouse.press(button="left", coords=(int(x1), int(y1)))
+        time.sleep(0.06)
+        mouse.move(coords=(int(x2), int(y2)))
+        time.sleep(0.06)
+        mouse.release(button="left", coords=(int(x2), int(y2)))
+
+    def ensure_listview_item_visible(
+        self,
+        lv_handle: int,
+        *,
+        name: str | None = None,
+        name_prefix: str | None = None,
+        index: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Find a ListItem in SysListView32 (e.g. EA9 Navigation Screen List aid=105), send LVM_ENSUREVISIBLE, return coords."""
+        lv = self._window_from_handle(lv_handle)
+        items = [c for c in lv.children() if str(c.element_info.control_type or "") == "ListItem"]
+        target_idx: int | None = None
+        target_item = None
+
+        if name is not None:
+            needle = name.strip().lower()
+            for i, it in enumerate(items):
+                txt = str(it.window_text() or "").strip().lower()
+                if txt == needle:
+                    target_idx, target_item = i, it
+                    break
+            if target_item is None:
+                for i, it in enumerate(items):
+                    txt = str(it.window_text() or "").strip().lower()
+                    if needle in txt:
+                        target_idx, target_item = i, it
+                        break
+        elif name_prefix is not None:
+            pref = name_prefix.strip().lower()
+            for i, it in enumerate(items):
+                txt = str(it.window_text() or "").strip().lower()
+                if txt.startswith(pref):
+                    target_idx, target_item = i, it
+                    break
+
+        if target_item is None and index is not None and 0 <= index < len(items):
+            target_idx = index
+            target_item = items[index]
+
+        if target_idx is None or target_item is None:
+            return None
+
+        if self._user32 and lv_handle:
+            self._send_msg_timeout(int(lv_handle), self.LVM_ENSUREVISIBLE, int(target_idx), 0)
+            time.sleep(0.14)
+            lv_fresh = self._window_from_handle(lv_handle)
+            fresh_items = [c for c in lv_fresh.children() if str(c.element_info.control_type or "") == "ListItem"]
+            if 0 <= target_idx < len(fresh_items):
+                target_item = fresh_items[target_idx]
+
+        r = target_item.rectangle()
+        return {
+            "index": target_idx,
+            "name": str(target_item.window_text() or ""),
+            "center_x": (r.left + r.right) // 2,
+            "center_y": (r.top + r.bottom) // 2,
+            "rect": {"left": r.left, "top": r.top, "right": r.right, "bottom": r.bottom},
+        }
+
+    def complete_file_dialog(
+        self,
+        dialog_handle: int,
+        file_path: str,
+        *,
+        mode: str = "open",
+        timeout: float = 8.0,
+    ) -> dict[str, Any]:
+        """Complete a Windows 11 #32770 Open (aid=1148) or Save As (aid=1001) dialog reliably."""
+        dlg = self._window_from_handle(dialog_handle)
+        self.bring_to_foreground(dialog_handle)
+        preferred_ids = (1148, 1001) if mode.lower() == "open" else (1001, 1148)
+
+        edit_hwnd = 0
+        children = self._enum_child_hwnds(dialog_handle)
+        for target_id in preferred_ids:
+            for ch_hwnd, ch_cls, ch_id in children:
+                if ch_cls.lower() == "edit" and ch_id == target_id:
+                    edit_hwnd = ch_hwnd
+                    break
+            if edit_hwnd:
+                break
+        if not edit_hwnd:
+            for ch_hwnd, ch_cls, _ch_id in children:
+                if ch_cls.lower() == "edit" and self._user32 and self._user32.IsWindowVisible(ch_hwnd):
+                    edit_hwnd = ch_hwnd
+                    break
+
+        if edit_hwnd:
+            self._send_msg_timeout(edit_hwnd, self.WM_SETTEXT, 0, str(file_path))
+            time.sleep(0.12)
+            try:
+                ew = self._window_from_handle(edit_hwnd)
+                ew.set_focus()
+                from pywinauto.keyboard import send_keys as pwa_send_keys
+                pwa_send_keys("{END}{SPACE}{BACKSPACE}", pause=0.025)
+            except Exception:
+                pass
+        else:
+            edit_ctrl = None
+            for aid in [str(x) for x in preferred_ids]:
+                for d in dlg.descendants():
+                    try:
+                        if d.element_info.control_type == "Edit" and d.element_info.automation_id == aid:
+                            edit_ctrl = d
+                            break
+                    except Exception:
+                        continue
+                if edit_ctrl is not None:
+                    break
+            if edit_ctrl is None:
+                raise UIAutomationError(f"Could not find File name Edit control in dialog hwnd={dialog_handle}")
+            edit_ctrl.set_edit_text(str(file_path))
+
+        time.sleep(0.15)
+
+        ok_btn_hwnd = int(self._user32.GetDlgItem(int(dialog_handle), 1) or 0) if self._user32 else 0
+        if ok_btn_hwnd:
+            self._user32.PostMessageW(ok_btn_hwnd, self.BM_CLICK, 0, 0)
+        else:
+            from pywinauto.keyboard import send_keys as pwa_send_keys
+            pwa_send_keys("{ENTER}")
+
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(0.25)
+            if not self._user32 or not self._user32.IsWindowVisible(int(dialog_handle)):
+                break
+            # Check for 'Confirm Save As' overwrite prompt
+            for c in self._enum_hwnd_controls(int(dialog_handle), visible_only=True):
+                if c.class_name == "Button" and c.text.strip().lower() in ("yes", "&yes"):
+                    self._user32.PostMessageW(c.hwnd, self.BM_CLICK, 0, 0)
+                    break
+        return {"ok": True, "mode": mode, "file_path": str(file_path)}
+
+    def _set_checkbox_hwnd(self, cb_hwnd: int, want: bool) -> bool:
+        """Idempotently set a Win32 or WinForms CheckBox HWND state."""
+        if not self._user32 or not cb_hwnd:
+            return False
+        cur = bool(self._send_msg_timeout(cb_hwnd, self.BM_GETCHECK, 0, 0) == 1)
+        if cur == bool(want):
+            return False
+        self._user32.PostMessageW(int(cb_hwnd), self.BM_CLICK, 0, 0)
+        time.sleep(0.05)
+        after = bool(self._send_msg_timeout(cb_hwnd, self.BM_GETCHECK, 0, 0) == 1)
+        if after != bool(want):
+            rc = _RECT()
+            if self._user32.GetWindowRect(int(cb_hwnd), ctypes.byref(rc)):
+                self.click_screen((rc.left + rc.right) // 2, (rc.top + rc.bottom) // 2)
+                time.sleep(0.05)
+        return True
+
+    def complete_winforms_tag_export_dialog(
+        self,
+        dialog_handle: int,
+        folder: str,
+        filename_stem: str,
+        *,
+        fmt: str = "CSV",
+        with_internal: bool = True,
+        with_unused: bool = False,
+    ) -> dict[str, Any]:
+        """Automate C-more EA9 v6.8's WinForms 'Export Tag Name Database' dialog without COM blocking."""
+        if not self._user32:
+            raise UIAutomationError("Win32 user32 unavailable")
+        self.bring_to_foreground(dialog_handle)
+        ctrls = self._enum_hwnd_controls(dialog_handle, visible_only=True)
+
+        # Two .EDIT. HWNDs sorted top-to-bottom: [0]=textBox_SaveIn, [1]=textBox_FileName
+        edits = sorted(
+            [c for c in ctrls if ".edit." in c.class_name.lower() or c.class_name.lower() == "edit"],
+            key=lambda c: c.rect.top,
+        )
+        if len(edits) < 2:
+            raise UIAutomationError(f"Expected >=2 Edit controls in EA9 Export Tag Name Database, found {len(edits)}")
+
+        for ed, val in ((edits[0], str(folder)), (edits[1], str(filename_stem))):
+            self._send_msg_timeout(ed.hwnd, self.WM_SETTEXT, 0, val)
+            self.click_screen((ed.rect.left + ed.rect.right) // 2, (ed.rect.top + ed.rect.bottom) // 2)
+            time.sleep(0.04)
+            from pywinauto.keyboard import send_keys as pwa_send_keys
+            pwa_send_keys("{END}{SPACE}{BACKSPACE}", pause=0.01)
+
+        # Select CSV (index 0) or XLS (index 1) in comboBox_FileType
+        combos = [c for c in ctrls if ".combobox." in c.class_name.lower() or c.class_name.lower() == "combobox"]
+        if combos:
+            target_idx = 0 if fmt.strip().upper() == "CSV" else 1
+            self._send_msg_timeout(combos[0].hwnd, self.CB_SETCURSEL, target_idx, 0)
+
+        # Ensure 'All' devices radio + 'With Internal Tags' + 'With Unused Tags' checkboxes
+        for c in ctrls:
+            if ".button." in c.class_name.lower():
+                lbl = c.text.strip().lower()
+                if lbl == "all":
+                    self._user32.PostMessageW(c.hwnd, self.BM_CLICK, 0, 0)
+                elif "internal" in lbl:
+                    self._set_checkbox_hwnd(c.hwnd, with_internal)
+                elif "unused" in lbl:
+                    self._set_checkbox_hwnd(c.hwnd, with_unused)
+
+        export_btn = next(
+            (c for c in ctrls if self._is_button_class(c.class_name) and c.text.strip().lower() == "export"),
+            None,
+        )
+        if export_btn is None:
+            raise UIAutomationError("Could not find 'Export' button in EA9 Export Tag Name Database dialog.")
+        # Non-blocking PostMessageW(BM_CLICK) so any #32770 overwrite/completion popup never blocks COM!
+        self._user32.PostMessageW(export_btn.hwnd, self.BM_CLICK, 0, 0)
+        return {
+            "ok": True,
+            "folder": str(folder),
+            "filename_stem": str(filename_stem),
+            "format": fmt.upper(),
+        }
+
+    def complete_winforms_tag_import_dialog(
+        self,
+        dialog_handle: int,
+        *,
+        device_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Automate C-more EA9 v6.8's WinForms 'Import Tag Name Database from Excel/CSV File' dialog."""
+        if not self._user32:
+            raise UIAutomationError("Win32 user32 unavailable")
+        self.bring_to_foreground(dialog_handle)
+        ctrls = self._enum_hwnd_controls(dialog_handle, visible_only=True)
+
+        selected_dev: str | None = None
+        if device_name:
+            combos = [c for c in ctrls if ".combobox." in c.class_name.lower() or c.class_name.lower() == "combobox"]
+            for cb in combos:
+                if cb.enabled and self._select_combo_hwnd_text(cb.hwnd, device_name) >= 0:
+                    selected_dev = device_name
+                    break
+
+        import_btn = next(
+            (c for c in ctrls if self._is_button_class(c.class_name) and c.text.strip().lower() == "import"),
+            None,
+        )
+        if import_btn is None:
+            raise UIAutomationError("Could not find 'Import' button in EA9 Import Tag Name Database dialog.")
+        self._user32.PostMessageW(import_btn.hwnd, self.BM_CLICK, 0, 0)
+        return {"ok": True, "selected_device": selected_dev}
+
+    def _find_pid_top_hwnd(
+        self,
+        pid: int,
+        *,
+        class_name: str | None = None,
+        class_prefix: str | None = None,
+        title: str | None = None,
+        exclude_hwnds: set[int] | None = None,
+    ) -> int:
+        """Ultra-fast Win32 EnumWindows scan for a visible top-level window of pid (<0.5 ms)."""
+        if not self._user32:
+            return 0
+        matched: list[int] = []
+        excl = exclude_hwnds or set()
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def _cb(hwnd: int, _lp: int) -> bool:
+            h = int(hwnd)
+            if h in excl or not self._user32.IsWindowVisible(h):
+                return True
+            wpid = ctypes.c_ulong(0)
+            self._user32.GetWindowThreadProcessId(h, ctypes.byref(wpid))
+            if int(wpid.value) != int(pid):
+                return True
+            cbuf = ctypes.create_unicode_buffer(128)
+            self._user32.GetClassNameW(h, cbuf, 128)
+            cls = cbuf.value
+            if _is_transient_class(cls):
+                return True
+            if class_name is not None and cls != class_name:
+                return True
+            if class_prefix is not None and not cls.startswith(class_prefix):
+                return True
+            if title is not None:
+                tbuf = ctypes.create_unicode_buffer(256)
+                self._user32.GetWindowTextW(h, tbuf, 256)
+                if tbuf.value.strip() != title:
+                    return True
+            matched.append(h)
+            return False
+
+        self._user32.EnumWindows(WNDENUMPROC(_cb), 0)
+        return matched[0] if matched else 0
+
+    def pick_ea9_color_swatch(
+        self,
+        main_handle: int,
+        pid: int,
+        swatch_index: int,
+        *,
+        exclude_hwnds: set[int] | None = None,
+    ) -> bool:
+        """Locate open EA9 WinForms color popup (128 square child HWNDs, 16x8 grid) or 'Background Color' dialog and click swatch."""
+        if not (0 <= int(swatch_index) <= 127):
+            raise ValueError(f"swatch_index must be 0..127 (got {swatch_index})")
+        if not self._user32:
+            return False
+
+        excl = set(exclude_hwnds or set())
+        excl.add(int(main_handle))
+
+        color_hwnd = 0
+        swatches: list[_RECT] = []
+        deadline = time.time() + 2.0
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        while time.time() < deadline:
+            top_cands: list[int] = []
+
+            def _cb(hwnd: int, _lp: int, cands: list[int] = top_cands) -> bool:
+                h = int(hwnd)
+                if h in excl or not self._user32.IsWindowVisible(h):
+                    return True
+                wpid = ctypes.c_ulong(0)
+                self._user32.GetWindowThreadProcessId(h, ctypes.byref(wpid))
+                if int(wpid.value) != int(pid):
+                    return True
+                cbuf = ctypes.create_unicode_buffer(128)
+                self._user32.GetClassNameW(h, cbuf, 128)
+                cls = cbuf.value
+                if _is_transient_class(cls):
+                    return True
+                if cls.startswith("WindowsForms10.Window.") or cls == "TfrmColor":
+                    cands.append(h)
+                return True
+
+            self._user32.EnumWindows(WNDENUMPROC(_cb), 0)
+            for cand_h in top_cands:
+                sq: list[_RECT] = []
+                for ch_h, ch_cls, _cid in self._enum_child_hwnds(cand_h):
+                    if not self._user32.IsWindowVisible(ch_h):
+                        continue
+                    if not (ch_cls.startswith("WindowsForms10.Window.") or ch_cls == "TPanel"):
+                        continue
+                    rc = _RECT()
+                    if self._user32.GetWindowRect(ch_h, ctypes.byref(rc)):
+                        w = rc.right - rc.left
+                        h = rc.bottom - rc.top
+                        if 14 <= w <= 85 and abs(w - h) <= 8:
+                            sq.append(rc)
+                if len(sq) >= 128:
+                    color_hwnd = cand_h
+                    swatches = sq
+                    break
+            if color_hwnd:
+                break
+            time.sleep(0.03)
+
+        if not color_hwnd or len(swatches) < 128:
+            return False
+
+        # If more than 128 square HWNDs exist (e.g. a preview square above/below), group by the dominant square size!
+        if len(swatches) > 128:
+            from collections import Counter
+            sizes = Counter((r.right - r.left, r.bottom - r.top) for r in swatches)
+            dom_w, dom_h = sizes.most_common(1)[0][0]
+            exact = [r for r in swatches if abs((r.right - r.left) - dom_w) <= 2 and abs((r.bottom - r.top) - dom_h) <= 2]
+            if len(exact) >= 128:
+                swatches = exact[:128]
+
+        swatches.sort(key=lambda r: (r.top // 10, r.left))
+        tr = swatches[int(swatch_index)]
+        self.click_screen((tr.left + tr.right) // 2, (tr.top + tr.bottom) // 2)
+        time.sleep(0.08)
+
+        # If 'Background Color' (from Screen Option 40223) has an explicit 'OK' button and stays open after swatch click, click OK!
+        if self._user32.IsWindowVisible(color_hwnd):
+            for c in self._enum_hwnd_controls(color_hwnd, visible_only=True):
+                if self._is_button_class(c.class_name) and c.text.strip().lower() == "ok":
+                    self.click_screen((c.rect.left + c.rect.right) // 2, (c.rect.top + c.rect.bottom) // 2)
+                    time.sleep(0.06)
+                    break
+        return True
+
+    def _pick_ea9_alignment(
+        self,
+        main_handle: int,
+        pid: int,
+        alignment: str,
+        *,
+        exclude_hwnds: set[int],
+    ) -> bool:
+        """Click one of the 9 cells (3x3 grid) inside EA9's open WinForms alignment drop-down popup."""
+        align_map = {
+            "topleft": (0, 0),
+            "topcenter": (1, 0),
+            "topright": (2, 0),
+            "middleleft": (0, 1),
+            "left": (0, 1),
+            "middlecenter": (1, 1),
+            "center": (1, 1),
+            "middleright": (2, 1),
+            "right": (2, 1),
+            "bottomleft": (0, 2),
+            "bottomcenter": (1, 2),
+            "bottomright": (2, 2),
+        }
+        key = alignment.strip().lower().replace("_", "").replace("-", "").replace(" ", "")
+        if key not in align_map or not self._user32:
+            return False
+        col, row = align_map[key]
+
+        popup_h = 0
+        cells: list[_RECT] = []
+        deadline = time.time() + 1.2
+        while time.time() < deadline:
+            cand = self._find_pid_top_hwnd(pid, class_prefix="WindowsForms10.Window.", exclude_hwnds=exclude_hwnds)
+            if cand:
+                ch_ctrls = [
+                    c.rect
+                    for c in self._enum_hwnd_controls(cand, visible_only=True)
+                    if c.class_name.startswith("WindowsForms10.")
+                ]
+                if len(ch_ctrls) >= 9:
+                    popup_h = cand
+                    cells = ch_ctrls
+                    break
+                rc = _RECT()
+                if self._user32.GetWindowRect(cand, ctypes.byref(rc)) and (rc.right - rc.left) > 30:
+                    popup_h = cand
+                    break
+            time.sleep(0.025)
+
+        if not popup_h:
+            return False
+
+        if len(cells) == 9:
+            cells.sort(key=lambda r: (r.top // 10, r.left))
+            tr = cells[row * 3 + col]
+            self.click_screen((tr.left + tr.right) // 2, (tr.top + tr.bottom) // 2)
+        else:
+            r = _RECT()
+            self._user32.GetWindowRect(popup_h, ctypes.byref(r))
+            w = r.right - r.left
+            h = r.bottom - r.top
+            self.click_screen(r.left + int((col + 0.5) * (w / 3.0)), r.top + int((row + 0.5) * (h / 3.0)))
+        time.sleep(0.07)
+        return True
+
+    def _apply_ea9_font_dialog(
+        self,
+        pid: int,
+        font_btn_hwnd: int,
+        *,
+        bold: bool,
+        font_size: int | None,
+        exclude_hwnds: set[int],
+    ) -> bool:
+        """Click button_CallFontDlg -> configure EA9 WinForms 'Font Format Setting' -> click OK."""
+        if not self._user32 or not font_btn_hwnd:
+            return False
+        rc_btn = _RECT()
+        self._user32.GetWindowRect(int(font_btn_hwnd), ctypes.byref(rc_btn))
+        self.click_screen((rc_btn.left + rc_btn.right) // 2, (rc_btn.top + rc_btn.bottom) // 2)
+
+        fh = 0
+        deadline = time.time() + 1.8
+        while time.time() < deadline:
+            time.sleep(0.03)
+            fh = self._find_pid_top_hwnd(pid, title="Font Format Setting", exclude_hwnds=exclude_hwnds)
+            if fh:
+                break
+        if not fh:
+            return False
+
+        fctrls = self._enum_hwnd_controls(fh, visible_only=True)
+        # 1. Uncheck 'Use Default Font' (checkBox_UseDefault)
+        for c in fctrls:
+            if ".button." in c.class_name.lower() and "default" in c.text.lower():
+                self._set_checkbox_hwnd(c.hwnd, False)
+                time.sleep(0.04)
+                break
+
+        # 2. Sort the 3 WinForms COMBOBOX HWNDs left-to-right: [0]=comboBox_Font, [1]=comboBox_Style, [2]=comboBox_Size
+        combos = [c for c in self._enum_hwnd_controls(fh, visible_only=True) if ".combobox." in c.class_name.lower()]
+        combos.sort(key=lambda c: c.rect.left)
+        if len(combos) >= 1:
+            if self._send_msg_timeout(combos[0].hwnd, self.CB_GETCURSEL, 0, 0) < 0:
+                self._select_combo_hwnd_text(combos[0].hwnd, "Arial")
+        if len(combos) >= 2:
+            self._select_combo_hwnd_text(combos[1].hwnd, "Bold" if bold else "Regular")
+        if font_size is not None and len(combos) >= 3:
+            sz_str = str(int(font_size))
+            if self._select_combo_hwnd_text(combos[2].hwnd, sz_str) < 0:
+                for ch_h, ch_cls, _cid in self._enum_child_hwnds(combos[2].hwnd):
+                    if "edit" in ch_cls.lower():
+                        self._send_msg_timeout(ch_h, self.WM_SETTEXT, 0, sz_str)
+                        break
+
+        # 3. Click OK on Font Format Setting
+        ok_clicked = False
+        for c in fctrls:
+            if self._is_button_class(c.class_name) and c.text.strip().lower() == "ok":
+                self.click_screen((c.rect.left + c.rect.right) // 2, (c.rect.top + c.rect.bottom) // 2)
+                ok_clicked = True
+                break
+        if not ok_clicked:
+            self.close_window(fh)
+
+        close_dl = time.time() + 0.9
+        while time.time() < close_dl and self._user32.IsWindowVisible(fh):
+            time.sleep(0.025)
+        return True
+
+    def resolve_ea9_tag_add_dialog(
+        self,
+        tadd_hwnd: int,
+        *,
+        object_type: str = "",
+        expect_string: bool = False,
+    ) -> bool:
+        """Auto-complete EA9's WinForms 'Tag Name - Add' popup (<INTERNAL>, matching DataType, click Add)."""
+        if not self._user32 or not tadd_hwnd:
+            return False
+        self.bring_to_foreground(tadd_hwnd)
+        ctrls = self._enum_hwnd_controls(tadd_hwnd, visible_only=True)
+        combos = sorted(
+            [c for c in ctrls if ".combobox." in c.class_name.lower() or c.class_name.lower() == "combobox"],
+            key=lambda c: c.rect.top,
+        )
+        is_num = any(
+            k in object_type.lower()
+            for k in ("numeric", "meter", "thumbwheel", "slider", "increment", "analog", "bar")
+        )
+        want_dt = "ASCII_String" if expect_string else ("Unsigned_int_16" if is_num else "Discrete")
+
+        for cb in combos:
+            if not cb.enabled:
+                continue
+            if (
+                self._send_msg_timeout(cb.hwnd, self.CB_FINDSTRING, -1, "<INTERNAL>") >= 0
+                or self._send_msg_timeout(cb.hwnd, self.CB_FINDSTRING, -1, "INTERNAL") >= 0
+            ):
+                if self._select_combo_hwnd_text(cb.hwnd, "<INTERNAL>") < 0:
+                    self._select_combo_hwnd_text(cb.hwnd, "INTERNAL")
+            elif (
+                self._send_msg_timeout(cb.hwnd, self.CB_FINDSTRING, -1, "Discrete") >= 0
+                or self._send_msg_timeout(cb.hwnd, self.CB_FINDSTRING, -1, "Unsigned") >= 0
+                or self._send_msg_timeout(cb.hwnd, self.CB_FINDSTRING, -1, "ASCII") >= 0
+            ):
+                if self._select_combo_hwnd_text(cb.hwnd, want_dt) < 0:
+                    alt = want_dt.replace("_", " ")
+                    self._select_combo_hwnd_text(cb.hwnd, alt)
+
+        add_btn = next(
+            (c for c in ctrls if self._is_button_class(c.class_name) and c.text.strip().lower() == "add"),
+            None,
+        )
+        if add_btn is None:
+            self.close_window(tadd_hwnd)
+            return False
+
+        self._user32.PostMessageW(add_btn.hwnd, self.BM_CLICK, 0, 0)
+        time.sleep(0.12)
+        return True
+
+    def configure_ea9_object_dialog(self, dialog_handle: int, spec: dict[str, Any]) -> dict[str, Any]:
+        """Populate General-tab controls on C-more EA9 v6.8 ManagedPPG_EA*.dll WinForms dialogs cleanly."""
+        from pywinauto.keyboard import send_keys as pwa_send_keys
+
+        if not self._user32:
+            return {"ok": False, "applied": []}
+
+        dh = int(dialog_handle)
+        self.bring_to_foreground(dh)
+        dlg_info = self._window_info_from_hwnd(dh)
+        dlg_pid = dlg_info.pid
+        dlg_title = dlg_info.title
+        main_hwnd = int(self._user32.GetWindow(dh, 4) or dh)
+        base_excl = {main_hwnd, dh}
+
+        # Walk the WinForms UIA tree ONCE (skipping groupBox_General_Label descendants!) to index exact automation_ids!
+        root = self._window_from_handle(dh)
+        by_aid: dict[str, list[Any]] = {}
+        parent_aid_of: dict[int, str] = {}
+
+        def _index_tree(node, cur_container_aid: str = "") -> None:
+            try:
+                children = node.children()
+            except Exception:
+                return
+            for c in children:
+                try:
+                    aid = str(c.element_info.automation_id or "")
+                    # CRITICAL SCOPING RULE: Skip the optional left-side Label groupbox so object text/font/color/align
+                    # never accidentally modify the disabled Label controls!
+                    if aid == "groupBox_General_Label":
+                        continue
+                    if not c.is_visible():
+                        continue
+                    if aid:
+                        by_aid.setdefault(aid, []).append(c)
+                    h_key = int(c.handle or id(c))
+                    parent_aid_of[h_key] = cur_container_aid
+                    next_container = aid if aid.startswith(("ui", "UI", "numericUpDown_", "groupBox_")) else cur_container_aid
+                    _index_tree(c, next_container)
+                except Exception:
+                    continue
+
+        _index_tree(root)
+
+        def _first(aid: str):
+            lst = by_aid.get(aid)
+            return lst[0] if lst else None
+
+        def _child_with_aid(container_aid: str, child_aid: str):
+            cont = _first(container_aid)
+            if cont is None:
+                return None
+            for d in cont.descendants():
+                try:
+                    if str(d.element_info.automation_id or "") == child_aid and d.is_visible():
+                        return d
+                except Exception:
+                    continue
+            return None
+
+        def _click_elem(elem) -> None:
+            r = elem.rectangle()
+            self.click_screen((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+
+        def _type_spinner(spinner_aid: str, val_int: int) -> bool:
+            sp = _first(spinner_aid)
+            if sp is None:
+                return False
+            sp_h = int(sp.handle or 0)
+            edit_h = 0
+            if sp_h:
+                for ch_h, ch_cls, _cid in self._enum_child_hwnds(sp_h):
+                    if "edit" in ch_cls.lower():
+                        edit_h = ch_h
+                        break
+            if edit_h:
+                erc = _RECT()
+                self._user32.GetWindowRect(edit_h, ctypes.byref(erc))
+                self.click_screen((erc.left + erc.right) // 2, (erc.top + erc.bottom) // 2)
+            else:
+                r = sp.rectangle()
+                self.click_screen(r.left + max(12, (r.right - r.left) // 3), (r.top + r.bottom) // 2)
+            time.sleep(0.04)
+            pwa_send_keys("{HOME}+{END}" + str(int(val_int)) + "{TAB}", pause=0.01)
+            time.sleep(0.04)
+            return True
+
+        def _set_textbox(container_aid: str, text_val: str) -> bool:
+            tb = _child_with_aid(container_aid, "textBox_Main")
+            if tb is None:
+                return False
+            tb_h = int(tb.handle or 0)
+            crlf_text = str(text_val).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+            if tb_h:
+                self._send_msg_timeout(tb_h, self.WM_SETTEXT, 0, crlf_text)
+                r = tb.rectangle()
+                self.click_screen((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+                time.sleep(0.03)
+                pwa_send_keys("{END}{SPACE}{BACKSPACE}", pause=0.01)
+            else:
+                _click_elem(tb)
+                time.sleep(0.04)
+                pwa_send_keys("{HOME}+{END}{BACKSPACE}" + escape_pywinauto_keys(str(text_val), multiline=True), pause=0.01)
+            time.sleep(0.03)
+            return True
+
+        def _set_tag_in_container(container_aid: str, tag_str: str, *, expect_string: bool = False) -> bool:
+            cb = _child_with_aid(container_aid, "comboBox_TagSelect")
+            if cb is None:
+                return False
+            cb_h = int(cb.handle or 0)
+            if cb_h and self._select_combo_hwnd_text(cb_h, tag_str) >= 0:
+                return True
+            # Type new/unlisted tag into child Edit (1001) and press TAB
+            edit_h = 0
+            if cb_h:
+                for ch_h, ch_cls, _cid in self._enum_child_hwnds(cb_h):
+                    if "edit" in ch_cls.lower():
+                        edit_h = ch_h
+                        break
+            if edit_h:
+                self._send_msg_timeout(edit_h, self.WM_SETTEXT, 0, tag_str)
+                erc = _RECT()
+                self._user32.GetWindowRect(edit_h, ctypes.byref(erc))
+                self.click_screen((erc.left + erc.right) // 2, (erc.top + erc.bottom) // 2)
+                time.sleep(0.035)
+                pwa_send_keys("{END}{SPACE}{BACKSPACE}{TAB}", pause=0.01)
+            else:
+                r = cb.rectangle()
+                self.click_screen(r.left + max(16, (r.right - r.left) // 3), (r.top + r.bottom) // 2)
+                time.sleep(0.04)
+                pwa_send_keys("{HOME}+{END}{BACKSPACE}" + escape_pywinauto_keys(tag_str) + "{TAB}", pause=0.01)
+            time.sleep(0.08)
+            # Check if TAB immediately opened 'Tag Name - Add'
+            tadd = self._find_pid_top_hwnd(dlg_pid, title="Tag Name - Add", exclude_hwnds=base_excl)
+            if tadd:
+                if self.resolve_ea9_tag_add_dialog(
+                    tadd,
+                    object_type=str(spec.get("object_type") or dlg_title),
+                    expect_string=expect_string,
+                ):
+                    applied.append("auto_added_internal_tag:True")
+            return True
+
+        applied: list[str] = []
+        otype = str(spec.get("object_type") or dlg_title)
+        is_dynamic_text = "dynamic text" in otype.lower() or "dynamic text" in dlg_title.lower()
+        is_shape = any(k in otype.lower() for k in ("rectangle", "circle", "triangle", "line", "frame"))
+
+        # 1. Screen Change Pushbutton: radioButton_Goto_OtherScreen + numericUpDown_Goto_ScreenNumber
+        target_scr = spec.get("target_screen")
+        if target_scr is not None:
+            rb_other = _first("radioButton_Goto_OtherScreen")
+            if rb_other is not None:
+                _click_elem(rb_other)
+                applied.append("radio:Other Screen")
+                time.sleep(0.06)
+                _index_tree(root)
+            if _type_spinner("numericUpDown_Goto_ScreenNumber", int(target_scr)):
+                applied.append(f"target_screen:{int(target_scr)}")
+
+        # 2. Pushbutton Action Mode RadioButton
+        mode = spec.get("mode")
+        if mode:
+            m_norm = str(mode).strip().lower().replace("_", "").replace("-", "").replace(" ", "")
+            mode_aid_map = {
+                "toggle": "radioButton_Toggle",
+                "momentaryon": "radioButton_MomentaryON",
+                "momentary": "radioButton_MomentaryON",
+                "momentaryoff": "radioButton_MomentaryOFF",
+                "seton": "radioButton_SetON",
+                "setoff": "radioButton_SetOFF",
+            }
+            rb_aid = mode_aid_map.get(m_norm)
+            rb_ctrl = _first(rb_aid) if rb_aid else None
+            if rb_ctrl is not None:
+                _click_elem(rb_ctrl)
+                applied.append(f"mode:{rb_aid}")
+                time.sleep(0.04)
+
+        # 3. Multiline Text / OFF Text / ON Text
+        label_val = spec.get("label")
+        off_val = spec.get("off_text")
+        on_val = spec.get("on_text")
+        if any(v is not None for v in (label_val, off_val, on_val)):
+            if _first("uiLanguageTextBox_OFFText") is not None and _first("uiLanguageTextBox_ONText") is not None:
+                eff_off = str(off_val if off_val is not None else (label_val if label_val is not None else ""))
+                eff_on = str(on_val if on_val is not None else (label_val if label_val is not None else ""))
+                if eff_off and _set_textbox("uiLanguageTextBox_OFFText", eff_off):
+                    applied.append(f"off_text:{eff_off}")
+                if eff_on and _set_textbox("uiLanguageTextBox_ONText", eff_on):
+                    applied.append(f"on_text:{eff_on}")
+            else:
+                eff_txt = str(
+                    label_val if label_val is not None else (off_val if off_val is not None else (on_val or ""))
+                )
+                if eff_txt:
+                    for single_aid in ("uiLanguageTextBox_Text", "uiLanguageTextBox_General_Text"):
+                        if _set_textbox(single_aid, eff_txt):
+                            applied.append(f"text:{eff_txt}")
+                            break
+
+        # 4. Tag Name(s)
+        tag_name = spec.get("tag_name")
+        string_tag = spec.get("string_tag") or tag_name
+        trigger_tag = spec.get("trigger_tag")
+        if is_dynamic_text and (string_tag or trigger_tag):
+            eff_trig = str(trigger_tag or "SYS BIT ON")
+            if _set_tag_in_container("uiVisibilityControl_Trigger", eff_trig, expect_string=False):
+                applied.append(f"trigger_tag:{eff_trig}")
+            if string_tag and _set_tag_in_container("uiTagControl_StringTag", str(string_tag), expect_string=True):
+                applied.append(f"string_tag:{string_tag}")
+        elif tag_name:
+            for tag_cont in ("uiTagControl_Tag", "uiTagControl_Entry", "uiTagControl_Display", "uiTagControl_StringTag"):
+                if _first(tag_cont) is not None:
+                    expect_str = tag_cont == "uiTagControl_StringTag" or "text entry" in otype.lower()
+                    if _set_tag_in_container(tag_cont, str(tag_name), expect_string=expect_str):
+                        applied.append(f"tag_name:{tag_name}")
+                        break
+
+        # 5. Numeric Digits & Leading Zeros
+        tot_digits = spec.get("total_digits")
+        frac_digits = spec.get("fractional_digits")
+        if tot_digits is not None and _type_spinner("numericUpDown_TotalDigits", int(tot_digits)):
+            applied.append(f"total_digits:{int(tot_digits)}")
+        if frac_digits is not None and _type_spinner("numericUpDown_FractionalDigits", int(frac_digits)):
+            applied.append(f"fractional_digits:{int(frac_digits)}")
+
+        if spec.get("leading_zeros") is not None:
+            cb_just = _first("comboBox_Justify")
+            if cb_just is not None and cb_just.handle:
+                want_lz = bool(spec["leading_zeros"])
+                target_j = "Leading Zeros" if want_lz else "Leading Spaces"
+                if self._select_combo_hwnd_text(int(cb_just.handle), target_j) >= 0:
+                    applied.append(f"leading_zeros:{want_lz}")
+
+        # 5b. Shape Line Width & Fill checkbox
+        if is_shape and spec.get("line_width") is not None:
+            if _type_spinner("numericUpDown_LineWidth", int(spec["line_width"])):
+                applied.append(f"line_width:{int(spec['line_width'])}")
+
+        back_col = spec.get("back_color") if spec.get("back_color") is not None else spec.get("fill_color")
+        text_col = spec.get("text_color")
+        line_col = spec.get("line_color") if spec.get("line_color") is not None else spec.get("border_color")
+        off_bg = spec.get("off_back_color") if spec.get("off_back_color") is not None else back_col
+        on_bg = spec.get("on_back_color") if spec.get("on_back_color") is not None else back_col
+        off_fg = spec.get("off_text_color") if spec.get("off_text_color") is not None else text_col
+        on_fg = spec.get("on_text_color") if spec.get("on_text_color") is not None else text_col
+
+        if is_shape and back_col is not None:
+            cb_fill = _first("checkBox_UseFill")
+            if cb_fill is not None and cb_fill.handle:
+                if self._set_checkbox_hwnd(int(cb_fill.handle), True):
+                    applied.append("fill_enabled:True")
+                    time.sleep(0.05)
+                    by_aid.clear()
+                    _index_tree(root)
+
+        # 6. Font Bold + Font Size
+        font_size = spec.get("font_size")
+        bold_spec = spec.get("bold")
+        font_size_done = False
+
+        if bold_spec is not None:
+            want_bold = bool(bold_spec)
+            font_btn_containers = [
+                aid
+                for aid in (
+                    "uiFontDlgButton_OFFText",
+                    "uiFontDlgButton_ONText",
+                    "uiFontDlgButton_Text",
+                    "uiFontDlgButton_Disp",
+                    "uiFontDlgButton_Font",
+                    "uiFontDlgButton_ObjectText",
+                )
+                if _first(aid) is not None
+            ]
+            for idx_fb, cont_aid in enumerate(font_btn_containers):
+                fbtn = _child_with_aid(cont_aid, "button_CallFontDlg") or _first(cont_aid)
+                if fbtn is not None and fbtn.handle:
+                    if self._apply_ea9_font_dialog(
+                        dlg_pid,
+                        int(fbtn.handle),
+                        bold=want_bold,
+                        font_size=int(font_size) if font_size is not None else None,
+                        exclude_hwnds=base_excl,
+                    ):
+                        applied.append(f"bold[{idx_fb}]:{want_bold}")
+                        if font_size is not None:
+                            applied.append(f"font_size[{idx_fb}]:{int(font_size)}")
+                            font_size_done = True
+
+        if font_size is not None and not font_size_done:
+            sz_str = str(int(font_size))
+            size_containers = [
+                aid
+                for aid in (
+                    "uiFontSizeComboBox_OFFText",
+                    "uiFontSizeComboBox_ONText",
+                    "uiFontSizeComboBox_Text",
+                    "uiFontSizeComboBox_Disp",
+                    "uiFontSizeComboBox_TextSize",
+                    "uiFontSizeComboBox_ObjectText",
+                )
+                if _first(aid) is not None
+            ]
+            for idx_sc, cont_aid in enumerate(size_containers):
+                scb = _child_with_aid(cont_aid, "comboBox_FontSize")
+                if scb is not None and scb.handle:
+                    if self._select_combo_hwnd_text(int(scb.handle), sz_str) < 0:
+                        for ch_h, ch_cls, _cid in self._enum_child_hwnds(int(scb.handle)):
+                            if "edit" in ch_cls.lower():
+                                self._send_msg_timeout(ch_h, self.WM_SETTEXT, 0, sz_str)
+                                break
+                    applied.append(f"font_size[{idx_sc}]:{int(font_size)}")
+
+        # 7. 128-Swatch Color Pickers
+        def _pick_palette(palette_aid: str, swatch_idx: int | None, label_key: str) -> None:
+            if swatch_idx is None:
+                return
+            pal = _first(palette_aid)
+            if pal is None:
+                return
+            _click_elem(pal)
+            time.sleep(0.06)
+            if self.pick_ea9_color_swatch(main_hwnd, dlg_pid, int(swatch_idx), exclude_hwnds=base_excl):
+                applied.append(f"{label_key}:{int(swatch_idx)}")
+
+        if _first("uiColorPalette_OFFBack") is not None:
+            _pick_palette("uiColorPalette_OFFText", off_fg, "off_text_color")
+            _pick_palette("uiColorPalette_OFFBack", off_bg, "off_back_color")
+            _pick_palette("uiColorPalette_ONText", on_fg, "on_text_color")
+            _pick_palette("uiColorPalette_ONBack", on_bg, "on_back_color")
+        elif is_shape:
+            _pick_palette("uiColorPalette_LineColor", line_col, "line_color")
+            _pick_palette("uiColorPalette_FillOn", back_col, "fill_color")
+            if back_col is not None and _first("uiColorPalette_FillOn") is None:
+                _pick_palette("uiColorPalette_Back", back_col, "fill_color")
+                _pick_palette("uiColorPalette_FillColor", back_col, "fill_color")
+        elif _first("uiColorPalette_TextColor") is not None:
+            _pick_palette("uiColorPalette_TextColor", text_col, "text_color")
+            _pick_palette("uiColorPalette_BackColor", back_col, "back_color")
+        elif _first("uiColorPalette_ObjectBack") is not None:
+            _pick_palette("uiColorPalette_ObjectText", text_col, "text_color")
+            _pick_palette("uiColorPalette_ObjectBack", back_col, "back_color")
+        else:
+            _pick_palette("uiColorPalette_Text", text_col, "text_color")
+            _pick_palette("uiColorPalette_Back", back_col, "back_color")
+
+        # 8. 3x3 Text Alignment Picker
+        alignment = spec.get("alignment")
+        if alignment:
+            for align_aid in (
+                "uiAlignment_OFFText",
+                "uiAlignment_ONText",
+                "uiAlignment_Text",
+                "uiAlignment_Align",
+                "uiAlignment_ObjectText",
+            ):
+                al_ctrl = _first(align_aid)
+                if al_ctrl is not None:
+                    ar = al_ctrl.rectangle()
+                    self.click_screen(ar.right - 12, (ar.top + ar.bottom) // 2)
+                    time.sleep(0.06)
+                    if self._pick_ea9_alignment(main_hwnd, dlg_pid, str(alignment), exclude_hwnds=base_excl):
+                        applied.append(f"alignment({align_aid}):{alignment}")
+
+        # 9. Transparent checkbox & Frame Type (uiDisplayFrameEx -> 'None' vs 'Default')
+        if spec.get("transparent") is not None:
+            cb_tr = _first("checkBox_Transparent")
+            if cb_tr is not None and cb_tr.handle:
+                if self._set_checkbox_hwnd(int(cb_tr.handle), bool(spec["transparent"])):
+                    applied.append(f"transparent:{bool(spec['transparent'])}")
+
+        if spec.get("display_frame") is not None:
+            want_frame = bool(spec["display_frame"])
+            frame_ex = _first("uiDisplayFrameEx")
+            if frame_ex is not None:
+                lbl_sel = _child_with_aid("uiDisplayFrameEx", "label_Select")
+                btn_main = _child_with_aid("uiDisplayFrameEx", "button_Main") or frame_ex
+                cur_lbl = str(lbl_sel.window_text() or "").strip().lower() if lbl_sel is not None else ""
+                need_change = (not want_frame and cur_lbl != "none") or (want_frame and cur_lbl == "none")
+                if need_change:
+                    _click_elem(btn_main)
+                    time.sleep(0.08)
+                    fpop = self._find_pid_top_hwnd(
+                        dlg_pid, class_prefix="WindowsForms10.Window.", exclude_hwnds=base_excl
+                    )
+                    if fpop:
+                        fw = self._window_from_handle(fpop)
+                        imgs = [
+                            fd
+                            for fd in fw.descendants()
+                            if str(fd.element_info.automation_id or "") == "UIImageElement"
+                        ]
+                        target_idx = 0 if not want_frame else (1 if len(imgs) > 1 else 0)
+                        if imgs and target_idx < len(imgs):
+                            _click_elem(imgs[target_idx])
+                            applied.append(f"display_frame:{want_frame}")
+                            time.sleep(0.06)
+                        else:
+                            self.close_window(fpop)
+
+        # 10. Simulate Preview Toggle -> OFF (checkBox_SimulateONOFF text == 'ON')
+        if spec.get("simulate_off", True):
+            sim_cb = _first("checkBox_SimulateONOFF")
+            if sim_cb is not None:
+                sim_txt = str(sim_cb.window_text() or "").strip().upper()
+                if sim_txt == "ON":
+                    _click_elem(sim_cb)
+                    applied.append("simulate:OFF")
+                    time.sleep(0.03)
+
+        return {"ok": True, "applied": applied}
+
+    def set_selected_object_geometry_via_property_list(
+        self,
+        main_handle: int,
+        pid: int,
+        *,
+        left: int,
+        top: int,
+        width: int,
+        height: int,
+    ) -> dict[str, Any]:
+        """Set exact 1-pixel Left, Top, Width, Height via EA9's docked WinForms Property List DataGridView (<1s)."""
+        from PIL import ImageGrab
+        from pywinauto.keyboard import send_keys as pwa_send_keys
+
+        if not self._user32:
+            return {"ok": False, "error": "Win32 unavailable"}
+
+        def _locate_plist_and_grid() -> tuple[int, _RECT | None]:
+            plist_h = 0
+            for c in self._enum_hwnd_controls(main_handle, visible_only=True):
+                if c.text.strip() == "Property List" or c.ctrl_id == 661:
+                    plist_h = c.hwnd
+                    break
+            if not plist_h:
+                plist_h = self._find_pid_top_hwnd(pid, title="Property List")
+            if not plist_h:
+                return (0, None)
+            prc = _RECT()
+            self._user32.GetWindowRect(plist_h, ctypes.byref(prc))
+            best_grid: _RECT | None = None
+            best_area = 0
+            for gc in self._enum_hwnd_controls(plist_h, visible_only=True):
+                if "windowsforms10.window.8" in gc.class_name.lower():
+                    gw = gc.rect.right - gc.rect.left
+                    gh = gc.rect.bottom - gc.rect.top
+                    # Inner DataGridView sits below the top object dropdown (top >= prc.top + 80, height > 120 px)
+                    # Note: outer host HWND is at prc.top + 67, while inner DataGridView is at prc.top + 130!
+                    if gw > 120 and gh > 120 and gc.rect.top >= (prc.top + 85):
+                        area = gw * gh
+                        if best_grid is None or gc.rect.top > best_grid.top or (gc.rect.top == best_grid.top and area < best_area):
+                            best_grid = gc.rect
+                            best_area = area
+            return (plist_h, best_grid)
+
+        plist_hwnd, grid_rc = _locate_plist_and_grid()
+        if grid_rc is None and plist_hwnd:
+            # Docked Property List pane exists; wait up to 0.5s for WinForms DataGridView to finish painting (NEVER toggle 40437 off!)
+            wait_dl = time.time() + 0.5
+            while time.time() < wait_dl:
+                time.sleep(0.05)
+                plist_hwnd, grid_rc = _locate_plist_and_grid()
+                if grid_rc is not None:
+                    break
+        if not plist_hwnd:
+            # Only post 40437 when Property List pane itself is actually hidden!
+            self.post_menu_command(main_handle, 40437)  # View -> Property List
+            deadline = time.time() + 1.5
+            while time.time() < deadline:
+                time.sleep(0.05)
+                plist_hwnd, grid_rc = _locate_plist_and_grid()
+                if plist_hwnd and grid_rc is not None:
+                    break
+
+        if not plist_hwnd or grid_rc is None:
+            return {"ok": False, "error": "EA9 Property List DataGridView not found"}
+
+        self.bring_to_foreground(main_handle)
+        scale = self.get_window_dpi_scale(main_handle)
+        row_h_phys = 19.0 * scale
+        gx0, gy0, gx1, _gy1 = grid_rc.left, grid_rc.top, grid_rc.right, grid_rc.bottom
+        gw = max(150, gx1 - gx0)
+
+        row0_y = int(round(gy0 + 0.5 * row_h_phys))
+        label_col_x = gx0 + int(gw * 0.14)
+        on_btn_x = gx0 + int(gw * 0.57)
+        off_btn_x = gx0 + int(gw * 0.84)
+        val_col_x = gx0 + int(gw * 0.62)
+
+        # Ensure Edit Mode == ON using PrintWindow on main_handle (also locates exact red OFF button bounds!)
+        edit_mode_is_off = True
+        pw_png = self._capture_print_window(main_handle)
+        if pw_png:
+            try:
+                from PIL import Image
+                mrc = _RECT()
+                if self._user32.GetWindowRect(int(main_handle), ctypes.byref(mrc)):
+                    pw_img = Image.open(io.BytesIO(pw_png)).convert("RGB")
+                    y_lo = max(0, int(round((gy0 - mrc.top) / scale)))
+                    y_hi = min(pw_img.height, y_lo + 30)
+                    x_lo = max(0, int(round((gx0 + gw * 0.65 - mrc.left) / scale)))
+                    x_hi = min(pw_img.width, int(round((gx1 - mrc.left) / scale)))
+                    reds = [
+                        (xx, yy)
+                        for yy in range(y_lo, y_hi)
+                        for xx in range(x_lo, x_hi)
+                        if pw_img.getpixel((xx, yy))[0] > 195 and pw_img.getpixel((xx, yy))[1] < 50
+                    ]
+                    edit_mode_is_off = len(reds) >= 12
+                    if edit_mode_is_off:
+                        rx1 = min(p[0] for p in reds)
+                        rx2 = max(p[0] for p in reds)
+                        ry1 = min(p[1] for p in reds)
+                        ry2 = max(p[1] for p in reds)
+                        on_log_x = rx1 - max(12, (rx2 - rx1) // 2) - 2
+                        on_log_y = (ry1 + ry2) // 2
+                        on_btn_x = int(round(mrc.left + on_log_x * scale))
+                        row0_y = int(round(mrc.top + on_log_y * scale))
+            except Exception:
+                edit_mode_is_off = True
+        else:
+            try:
+                px_off = ImageGrab.grab(
+                    bbox=(off_btn_x - 2, row0_y - 2, off_btn_x + 3, row0_y + 3), all_screens=True
+                ).getpixel((2, 2))
+                edit_mode_is_off = px_off[0] > 185 and px_off[1] < 65 and px_off[2] < 65
+            except Exception:
+                edit_mode_is_off = True
+
+        if edit_mode_is_off:
+            self.click_screen(label_col_x, row0_y)
+            time.sleep(0.06)
+            self.click_screen(on_btn_x, row0_y)
+            time.sleep(0.18)
+
+        def _dismiss_bounds_warning() -> bool:
+            """If C-more popped a temporary bounds #32770 warning before all 4 coords updated, dismiss it."""
+            warn_h = self._find_pid_top_hwnd(pid, class_name="#32770")
+            if warn_h:
+                tbuf = ctypes.create_unicode_buffer(256)
+                self._user32.GetWindowTextW(warn_h, tbuf, 256)
+                if tbuf.value.strip():
+                    ok_b = self._user32.GetDlgItem(warn_h, 1) or self._user32.GetDlgItem(warn_h, 2)
+                    if ok_b:
+                        self._user32.PostMessageW(ok_b, self.BM_CLICK, 0, 0)
+                    else:
+                        self.close_window(warn_h)
+                    time.sleep(0.08)
+                    return True
+            return False
+
+        def _write_grid_row(row_idx: int, val_int: int) -> bool:
+            ry = int(round(gy0 + (row_idx + 0.5) * row_h_phys))
+            self.click_screen(val_col_x, ry)
+            time.sleep(0.035)
+            pwa_send_keys("{F2}{HOME}+{END}" + str(int(val_int)) + "{ENTER}", pause=0.006)
+            time.sleep(0.035)
+            return _dismiss_bounds_warning()
+
+        # Rows 5, 6, 7, 8 are Left, Top, Width, Height.
+        # If setting Left/Top first hits an edge bounds check (because old_width + new_left > panel_width),
+        # _write_grid_row dismisses the popup, Width/Height shrink on rows 7/8, and a retry pass sets Left/Top cleanly!
+        warn_5 = _write_grid_row(5, int(left))
+        warn_6 = _write_grid_row(6, int(top))
+        warn_7 = _write_grid_row(7, int(width))
+        warn_8 = _write_grid_row(8, int(height))
+
+        if warn_5 or warn_6 or warn_7 or warn_8:
+            _write_grid_row(5, int(left))
+            _write_grid_row(6, int(top))
+            _write_grid_row(7, int(width))
+            _write_grid_row(8, int(height))
+
+        return {
+            "ok": True,
+            "left": int(left),
+            "top": int(top),
+            "width": int(width),
+            "height": int(height),
+        }
+
+    def close_floating_property_panes(self, main_handle: int, pid: int) -> list[str]:
+        """Close floating undocked 'Property List' / 'Property' windows while leaving docked WS_CHILD panes intact."""
+        closed: list[str] = []
+        if not self._user32:
+            return closed
+        for ttl in ("Property List", "Property"):
+            h = self._find_pid_top_hwnd(pid, title=ttl)
+            if h:
+                style = int(self._user32.GetWindowLongW(h, self.GWL_STYLE))
+                if not (style & self.WS_CHILD):
+                    self.close_window(h)
+                    closed.append(ttl)
+        if closed:
+            time.sleep(0.06)
+        return closed
+
+    def read_dialog_message_text(self, dialog_handle: int) -> str:
+        """Extract visible Static/Text message lines from a #32770 or WinForms error/warning dialog."""
+        if self._user32 and dialog_handle:
+            parts: list[str] = []
+            ttl = self._get_hwnd_text(dialog_handle).strip()
+            if ttl:
+                parts.append(ttl)
+            for c in self._enum_hwnd_controls(dialog_handle, visible_only=True):
+                low = c.class_name.lower()
+                if low == "static" or ".static." in low:
+                    txt = c.text.strip()
+                    if txt and txt not in parts:
+                        parts.append(txt)
+            if len(parts) > 1:
+                return " | ".join(parts)
+        try:
+            dlg = self._window_from_handle(dialog_handle)
+            parts = [str(dlg.window_text() or "").strip()]
+            for d in dlg.descendants():
+                try:
+                    if str(d.element_info.control_type or "") == "Text":
+                        txt = str(d.window_text() or "").strip()
+                        if txt and txt not in parts:
+                            parts.append(txt)
+                except Exception:
+                    continue
+            return " | ".join(p for p in parts if p)
+        except Exception:
+            return ""
+
+    def set_grid_options(
+        self,
+        main_handle: int,
+        *,
+        snap_to_grid: bool | None = None,
+        display_grid: bool | None = None,
+    ) -> dict[str, Any]:
+        """Idempotently set View -> Snap Objects to Grid (40194) and Display Grid (40193)."""
+        if not self._user32 or not main_handle:
+            return {"snap_to_grid": snap_to_grid, "display_grid": display_grid}
+
+        def _refresh_menu_states() -> int:
+            hmenu = int(self._user32.GetMenu(int(main_handle)) or 0)
+            if hmenu:
+                cnt = int(self._user32.GetMenuItemCount(hmenu))
+                for i in range(cnt):
+                    sub = int(self._user32.GetSubMenu(hmenu, i) or 0)
+                    if sub:
+                        self._send_msg_timeout(int(main_handle), self.WM_INITMENUPOPUP, sub, i)
+            return hmenu
+
+        hmenu = _refresh_menu_states()
+        for want, cmd_id in ((snap_to_grid, 40194), (display_grid, 40193)):
+            if want is None or not hmenu:
+                continue
+            state = int(self._user32.GetMenuState(hmenu, cmd_id, 0))
+            is_checked = bool(state & self.MF_CHECKED)
+            if is_checked != bool(want):
+                self.post_menu_command(main_handle, cmd_id)
+                time.sleep(0.10)
+                hmenu = _refresh_menu_states()
+
+        s_snap = bool(int(self._user32.GetMenuState(hmenu, 40194, 0)) & self.MF_CHECKED) if hmenu else False
+        s_grid = bool(int(self._user32.GetMenuState(hmenu, 40193, 0)) & self.MF_CHECKED) if hmenu else False
+        return {"snap_to_grid": s_snap, "display_grid": s_grid}
+
+    def _capture_print_window(self, handle: int) -> bytes | None:
+        """Capture exact unoccluded window pixels via Win32 PrintWindow and crop for 250% HiDPI."""
+        if sys.platform != "win32" or not self._user32:
+            return None
+        try:
+            import win32gui
+            import win32ui
+            from PIL import Image
+
+            rect = _RECT()
+            if not self._user32.GetWindowRect(int(handle), ctypes.byref(rect)):
+                return None
+            w = rect.right - rect.left
+            h = rect.bottom - rect.top
+            if w <= 0 or h <= 0:
+                return None
+
+            scale = self.get_window_dpi_scale(handle)
+            hwnd_dc = win32gui.GetWindowDC(int(handle))
+            mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
+            save_dc = mfc_dc.CreateCompatibleDC()
+            bmp = win32ui.CreateBitmap()
+            bmp.CreateCompatibleBitmap(mfc_dc, w, h)
+            save_dc.SelectObject(bmp)
+            try:
+                ok = self._user32.PrintWindow(int(handle), save_dc.GetSafeHdc(), self.PW_RENDERFULLCONTENT)
+                if not ok:
+                    ok = self._user32.PrintWindow(int(handle), save_dc.GetSafeHdc(), 0)
+                if not ok:
+                    return None
+                bmpinfo = bmp.GetInfo()
+                bmpstr = bmp.GetBitmapBits(True)
+                img = Image.frombuffer(
+                    "RGB",
+                    (bmpinfo["bmWidth"], bmpinfo["bmHeight"]),
+                    bmpstr,
+                    "raw",
+                    "BGRX",
+                    0,
+                    1,
+                )
+                if scale > 1.01:
+                    lw = max(1, min(img.width, int(round(w / scale))))
+                    lh = max(1, min(img.height, int(round(h / scale))))
+                    img = img.crop((0, 0, lw, lh))
+                bbox = img.getbbox()
+                if bbox and (bbox[2] < img.width or bbox[3] < img.height):
+                    img = img.crop((0, 0, bbox[2], bbox[3]))
+                buf = io.BytesIO()
+                img.save(buf, format="PNG")
+                return buf.getvalue()
+            finally:
+                win32gui.DeleteObject(bmp.GetHandle())
+                save_dc.DeleteDC()
+                mfc_dc.DeleteDC()
+                win32gui.ReleaseDC(int(handle), hwnd_dc)
+        except Exception:
+            return None
+
+    def capture_screenshot(self, handle: int | None = None, output_path: str | None = None) -> bytes:
+        """Capture unoccluded PNG screenshot via PrintWindow (with foreground + ImageGrab fallback)."""
+        data: bytes | None = None
+        if handle is not None:
+            data = self._capture_print_window(handle)
+            if data is None:
+                self.bring_to_foreground(handle)
+                time.sleep(0.2)
+                from PIL import ImageGrab
+                w = self._window_from_handle(handle)
+                r = w.rectangle()
+                img = ImageGrab.grab(bbox=(r.left, r.top, r.right, r.bottom), all_screens=True)
+                buf = io.BytesIO()
+                img.save(buf, format="PNG")
+                data = buf.getvalue()
+        else:
+            from PIL import ImageGrab
+            img = ImageGrab.grab(all_screens=True)
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            data = buf.getvalue()
+
+        if output_path:
+            out = Path(output_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(data)
+        return data
+
+
+class MockUIABackend(UIABackend):
+    """Deterministic in-memory mock backend for offline C-more EA9 v6.8 unit testing."""
+
+    def __init__(self) -> None:
+        self.main_window: WindowInfo | None = WindowInfo(
+            pid=6810,
+            handle=100100,
+            title="C-more Programming Software (Ver6.81) - [demo_ea9.eap9 - #1 Main Screen]",
+            class_name="Afx:00400000:8:00010003:00000000:00070C53",
+            process_name="EA-PGM.exe",
+            rect={"left": 0, "top": 0, "right": 1920, "bottom": 1080},
+        )
+        self.simulator_window: WindowInfo | None = None
+        self.active_dialog: WindowInfo | None = None
+        self.pending_object_cmd: int | None = None
+        self.simulate_drop_opens_dialog: bool = True
+        self.maximized_handles: list[int] = []
+        self.closed_handles: list[int] = []
+        self.command_log: list[tuple[int, int]] = []
+        self.keys_log: list[tuple[int, str]] = []
+        self.clicks_log: list[dict[str, Any]] = []
+        self.combo_log: list[dict[str, Any]] = []
+        self.launched_processes: list[tuple[str, list[str]]] = []
+
+    def find_cmore_window(self) -> WindowInfo | None:
+        return self.main_window
+
+    def find_simulator_window(self) -> WindowInfo | None:
+        return self.simulator_window
+
+    def launch_process(self, exe_path: str, args: list[str] | None = None, wait_seconds: float = 0.0) -> int:
+        self.launched_processes.append((exe_path, list(args or [])))
+        if "ea-run" in Path(exe_path).name.lower():
+            self.simulator_window = WindowInfo(
+                pid=6811,
+                handle=200200,
+                title="C-more EA9 Project Simulator",
+                class_name="Afx:Sim",
+                process_name="EA-Run.exe",
+                rect={"left": 100, "top": 100, "right": 900, "bottom": 700},
+            )
+            return 6811
+        return 6810
+
+    def maximize_window(self, handle: int) -> bool:
+        self.maximized_handles.append(handle)
+        return True
+
+    def bring_to_foreground(self, handle: int) -> bool:
+        return True
+
+    def close_window(self, handle: int) -> bool:
+        self.closed_handles.append(handle)
+        if self.active_dialog and self.active_dialog.handle == handle:
+            self.active_dialog = None
+        return True
+
+    def post_menu_command(self, handle: int, command_id: int) -> bool:
+        self.command_log.append((handle, command_id))
+        if command_id == 40325:  # EA9 v6.8 Simulation
+            self.simulator_window = WindowInfo(
+                pid=6811,
+                handle=200200,
+                title="C-more EA9 Project Simulator",
+                class_name="Afx:Sim",
+                process_name="EA-Run.exe",
+            )
+        elif command_id == 40371:  # Export Tag DB
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100501,
+                title="Export Tag Name Database",
+                class_name="WindowsForms10.Window.8.app.0.33c0d9d",
+            )
+        elif command_id == 40366:  # Import Tag DB -> opens #32770 Open dialog first in EA9!
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100502,
+                title="Open",
+                class_name="#32770",
+            )
+        elif command_id == 40320:  # PLC <-> Panel
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100503,
+                title="PLC <-> Panel",
+                class_name="WindowsForms10.Window.8.app.0.33c0d9d",
+            )
+        elif command_id == 40223:  # Screen Option
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100504,
+                title="Screen Option",
+                class_name="#32770",
+            )
+        elif command_id == 40218:  # Rename Screen
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100505,
+                title="Rename Screen",
+                class_name="#32770",
+            )
+        elif 50001 <= command_id <= 50300:
+            self.pending_object_cmd = command_id
+        return True
+
+    def send_keys(self, handle: int, keys: str, focus_first: bool = True) -> None:
+        self.keys_log.append((handle, keys))
+
+    def get_active_dialog(self, main_handle: int, pid: int) -> WindowInfo | None:
+        if self.active_dialog and _is_transient_class(self.active_dialog.class_name):
+            return None
+        if self.active_dialog and self.active_dialog.class_name == "#32770" and not self.active_dialog.title.strip():
+            return None
+        return self.active_dialog
+
+    def inspect_controls(
+        self,
+        handle: int,
+        *,
+        max_depth: int = 4,
+        max_controls: int = 120,
+        control_type_filter: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if handle == 100504:  # Screen Option
+            return [
+                {
+                    "depth": 1,
+                    "control_type": "Text",
+                    "name": "...",
+                    "automation_id": "1316",
+                    "class_name": "Static",
+                    "handle": 101316,
+                    "is_visible": True,
+                    "is_enabled": True,
+                    "center_x": 820,
+                    "center_y": 420,
+                    "rel_center_x": 120,
+                    "rel_center_y": 120,
+                    "rect": {"left": 800, "top": 405, "right": 840, "bottom": 435},
+                },
+                {
+                    "depth": 1,
+                    "control_type": "CheckBox",
+                    "name": "Use Background Screen",
+                    "automation_id": "1291",
+                    "class_name": "Button",
+                    "handle": 101291,
+                    "is_visible": True,
+                    "is_enabled": True,
+                    "center_x": 760,
+                    "center_y": 460,
+                    "rel_center_x": 60,
+                    "rel_center_y": 160,
+                    "rect": {"left": 700, "top": 445, "right": 820, "bottom": 475},
+                },
+            ]
+        if handle == 100102:  # Navigation pane (aid=102 in EA9!)
+            return [
+                {
+                    "depth": 1,
+                    "control_type": "Pane",
+                    "name": "Screen List",
+                    "automation_id": "122",
+                    "class_name": "AfxWnd100u",
+                    "handle": 100122,
+                    "is_visible": True,
+                    "is_enabled": True,
+                    "center_x": 240,
+                    "center_y": 600,
+                    "rel_center_x": 240,
+                    "rel_center_y": 400,
+                    "rect": {"left": 10, "top": 200, "right": 480, "bottom": 900},
+                },
+                {
+                    "depth": 2,
+                    "control_type": "List",
+                    "name": "",
+                    "automation_id": "105",
+                    "class_name": "SysListView32",
+                    "handle": 100105,
+                    "is_visible": True,
+                    "is_enabled": True,
+                    "center_x": 240,
+                    "center_y": 600,
+                    "rel_center_x": 240,
+                    "rel_center_y": 400,
+                    "rect": {"left": 10, "top": 240, "right": 480, "bottom": 900},
+                },
+            ]
+        return [
+            {
+                "depth": 1,
+                "control_type": "Pane",
+                "name": "Workspace",
+                "automation_id": "59648",
+                "class_name": "MDIClient",
+                "handle": 100101,
+                "is_visible": True,
+                "is_enabled": True,
+                "center_x": 1100,
+                "center_y": 540,
+                "rel_center_x": 1100,
+                "rel_center_y": 540,
+                "rect": {"left": 500, "top": 120, "right": 1700, "bottom": 960},
+            },
+            {
+                "depth": 1,
+                "control_type": "Pane",
+                "name": "Navigation",
+                "automation_id": "102",
+                "class_name": "Afx:00400000:8:00010003:00100051:00000000",
+                "handle": 100102,
+                "is_visible": True,
+                "is_enabled": True,
+                "center_x": 240,
+                "center_y": 400,
+                "rel_center_x": 240,
+                "rel_center_y": 400,
+                "rect": {"left": 0, "top": 120, "right": 490, "bottom": 680},
+            },
+            {
+                "depth": 1,
+                "control_type": "Pane",
+                "name": "Property List",
+                "automation_id": "661",
+                "class_name": "#32770",
+                "handle": 100661,
+                "is_visible": True,
+                "is_enabled": True,
+                "center_x": 240,
+                "center_y": 860,
+                "rel_center_x": 240,
+                "rel_center_y": 860,
+                "rect": {"left": 0, "top": 690, "right": 490, "bottom": 1040},
+            },
+            {
+                "depth": 1,
+                "control_type": "Pane",
+                "name": "Object List",
+                "automation_id": "5007",
+                "class_name": "Afx:00400000:8:00010003:00100051:00000000",
+                "handle": 105007,
+                "is_visible": True,
+                "is_enabled": True,
+                "center_x": 1810,
+                "center_y": 400,
+                "rel_center_x": 1810,
+                "rel_center_y": 400,
+                "rect": {"left": 1705, "top": 120, "right": 1915, "bottom": 680},
+            },
+        ]
+
+    def click_control(self, handle: int, spec: ControlSpec) -> dict[str, Any]:
+        self.clicks_log.append({"type": "control", "handle": handle, "spec": spec})
+        btn_low = (spec.name or "").strip().lower()
+        aid_low = (spec.automation_id or "").strip().lower()
+        if (
+            self.active_dialog is not None
+            and self.active_dialog.handle == handle
+            and (btn_low in ("ok", "cancel", "close", "yes", "import") or aid_low in ("button_ok", "button_cancel"))
+        ):
+            self.active_dialog = None
+        return {"clicked": True, "method": "mock", "name": spec.name or spec.automation_id or ""}
+
+    def set_control_text(self, handle: int, spec: ControlSpec, text: str) -> dict[str, Any]:
+        return {"set": True, "method": "mock", "text": text}
+
+    def select_combo(
+        self, handle: int, spec: ControlSpec, *, item_text: str | None = None, index: int | None = None
+    ) -> dict[str, Any]:
+        entry = {"handle": handle, "spec": spec, "item_text": item_text, "index": index}
+        self.combo_log.append(entry)
+        return {"selected": True, "method": "mock_cb_setcursel", "index": index or 0, "text": item_text or ""}
+
+    def set_tag_combo(self, handle: int, spec: ControlSpec, tag_name: str) -> dict[str, Any]:
+        self.combo_log.append({"handle": handle, "spec": spec, "tag_name": tag_name})
+        return {"set": True, "method": "mock_tag_combo", "tag_name": tag_name}
+
+    def click_screen(self, x: int, y: int, *, double: bool = False, right: bool = False) -> None:
+        self.clicks_log.append({"type": "screen", "x": x, "y": y, "double": double, "right": right})
+        if self.pending_object_cmd is not None and self.simulate_drop_opens_dialog and self.active_dialog is None:
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100777,
+                title="Pushbutton",
+                class_name="WindowsForms10.Window.8.app.0.33c0d9d",
+            )
+            self.pending_object_cmd = None
+
+    def drag_drop_screen(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        self.clicks_log.append({"type": "drag", "x1": x1, "y1": y1, "x2": x2, "y2": y2})
+        if self.simulate_drop_opens_dialog and self.active_dialog is None:
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100777,
+                title="Pushbutton",
+                class_name="WindowsForms10.Window.8.app.0.33c0d9d",
+            )
+
+    def ensure_listview_item_visible(
+        self,
+        lv_handle: int,
+        *,
+        name: str | None = None,
+        name_prefix: str | None = None,
+        index: int | None = None,
+    ) -> dict[str, Any] | None:
+        label = name or name_prefix or f"item_{index or 0}"
+        return {
+            "index": index or 0,
+            "name": label,
+            "center_x": 240,
+            "center_y": 420,
+            "rect": {"left": 180, "top": 400, "right": 300, "bottom": 440},
+        }
+
+    def complete_file_dialog(
+        self, dialog_handle: int, file_path: str, *, mode: str = "open", timeout: float = 10.0
+    ) -> dict[str, Any]:
+        # In EA9 v6.8, completing the Open dialog for Import Tag DB (100502) opens the WinForms Import dialog!
+        if self.active_dialog and self.active_dialog.handle == 100502:
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100506,
+                title="Import Tag Name Database from Excel/CSV File",
+                class_name="WindowsForms10.Window.8.app.0.33c0d9d",
+            )
+        elif self.active_dialog and self.active_dialog.handle == dialog_handle:
+            self.active_dialog = None
+        return {"ok": True, "mode": mode, "file_path": file_path}
+
+    def complete_winforms_tag_export_dialog(
+        self,
+        dialog_handle: int,
+        folder: str,
+        filename_stem: str,
+        *,
+        fmt: str = "CSV",
+        with_internal: bool = True,
+        with_unused: bool = False,
+    ) -> dict[str, Any]:
+        out = Path(folder) / f"{filename_stem}.CSV"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(
+            '"ProtocolID","DeviceName","TagName","DataType","DataCount","Retentive","Address","ArrayStart","ArrayEnd"\r\n'
+            '0,"<INTERNAL>","C0","Discrete",1,0,"",0,0\r\n',
+            encoding="utf-8",
+        )
+        if self.active_dialog and self.active_dialog.handle == dialog_handle:
+            self.active_dialog = None
+        return {"ok": True, "folder": folder, "filename_stem": filename_stem, "format": fmt.upper()}
+
+    def complete_winforms_tag_import_dialog(
+        self,
+        dialog_handle: int,
+        *,
+        device_name: str | None = None,
+    ) -> dict[str, Any]:
+        if self.active_dialog and self.active_dialog.handle == dialog_handle:
+            self.active_dialog = None
+        return {"ok": True, "selected_device": device_name}
+
+    def get_window_dpi_scale(self, handle: int) -> float:
+        return 2.5
+
+    def configure_ea9_object_dialog(self, dialog_handle: int, spec: dict[str, Any]) -> dict[str, Any]:
+        applied = [f"{k}:{v}" for k, v in spec.items() if v is not None and k not in ("index",)]
+        return {"ok": True, "applied": applied}
+
+    def set_grid_options(
+        self,
+        main_handle: int,
+        *,
+        snap_to_grid: bool | None = None,
+        display_grid: bool | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "snap_to_grid": False if snap_to_grid is None else bool(snap_to_grid),
+            "display_grid": False if display_grid is None else bool(display_grid),
+        }
+
+    def pick_ea9_color_swatch(self, main_handle: int, pid: int, swatch_index: int) -> bool:
+        self.clicks_log.append({"type": "color_swatch", "swatch_index": int(swatch_index)})
+        return True
+
+    def set_selected_object_geometry_via_property_list(
+        self,
+        main_handle: int,
+        pid: int,
+        *,
+        left: int,
+        top: int,
+        width: int,
+        height: int,
+    ) -> dict[str, Any]:
+        self.combo_log.append({"property_list_geom": [left, top, width, height]})
+        return {"ok": True, "left": left, "top": top, "width": width, "height": height}
+
+    def close_floating_property_panes(self, main_handle: int, pid: int) -> list[str]:
+        return []
+
+    def read_dialog_message_text(self, dialog_handle: int) -> str:
+        return self.active_dialog.title if self.active_dialog else ""
+
+    def capture_screenshot(self, handle: int | None = None, output_path: str | None = None) -> bytes:
+        from PIL import Image
+        img = Image.new("RGB", (320, 240), color=(0, 0, 170))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        data = buf.getvalue()
+        if output_path:
+            out = Path(output_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(data)
+        return data

@@ -1,0 +1,28 @@
+========================================================================
+  C-more Programming Software Ver 6.8 (EA9) MCP Server - Win11 Quick Start
+========================================================================
+
+HOW TO INSTALL:
+  * Single-file installer: Double-click C-more-6.8-EA9-MCP-InstallerV1.0.cmd
+  * Or from extracted folder: Double-click INSTALL.bat
+
+WHAT THE INSTALLER DOES:
+  * Shows all dependency checks and 6 installation stages before starting.
+  * Verifies Windows 11 (64-bit, Build 22000+) and internet / offline cache.
+  * Detects C-more Programming Software Ver 6.8 for EA9
+    (C-more_EA9_V6\EA-PGM.exe v6.81.0.0), Project Simulator (EA-Run.exe),
+    EA9-Recovery.exe, HMIType.ini, Driver\DEVICE.INI, UAC VirtualStore
+    project directory, and UIPI RUNASADMIN state.
+  * Checks and installs missing Visual C++ Runtime and Python 3.12 (with
+    your permission via winget or python.org).
+  * Builds an isolated Python virtual environment (.venv) with all Windows 11
+    UI Automation packages (pywinauto, pywin32, comtypes, pillow, mcp,
+    pydantic).
+  * Safely merges Antigravity, Claude Desktop, and/or Cursor MCP configs
+    under 'cmore-ea9-programmer' (automatic timestamped backups and UTF-8
+    JSON without BOM) so it coexists cleanly alongside 'cmore-programmer'
+    (EA7) and 'domore-designer-brx'.
+  * Runs a live MCP stdio handshake self-test verifying all 41 tools,
+    4 resources, and 3 prompts, and prints your final readiness scorecard.
+
+Full documentation: see README.md

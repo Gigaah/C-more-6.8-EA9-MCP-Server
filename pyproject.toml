@@ -1,0 +1,67 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cmore-ea9-programmer-mcp"
+version = "1.0.0"
+description = "Windows 11 MCP Server for AutomationDirect C-more Programming Software Ver 6.8 (EA9 Series Panels: Hybrid CSV/Tag Database Engine + Do-more PLC Tag Bridge + Windows 11 4K HiDPI WinForms/UIA/Win32 Automation + Project Simulator)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+    { name = "C-more EA9 Programmer MCP Contributors" }
+]
+keywords = [
+    "mcp",
+    "hmi",
+    "c-more",
+    "ea9",
+    "automationdirect",
+    "do-more",
+    "brx",
+    "industrial-automation",
+    "windows",
+]
+dependencies = [
+    "mcp>=1.12.0,<2.0.0",
+    "pydantic>=2.0.0",
+    "pillow>=10.0.0",
+    "pywinauto>=0.6.8; sys_platform == 'win32'",
+    "pywin32>=306; sys_platform == 'win32'",
+    "comtypes>=1.4.0; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.6.0",
+]
+
+[project.scripts]
+cmore-ea9-programmer-mcp = "cmore_ea9_programmer_mcp.server:main"
+cmore-ea9-mcp-doctor = "cmore_ea9_programmer_mcp.doctor:main"
+cmore-ea9-mcp-verify = "cmore_ea9_programmer_mcp.installer_verify:main"
+
+[project.urls]
+Homepage = "https://github.com/Gigaah/C-more-6.8-EA9-MCP-Server"
+Repository = "https://github.com/Gigaah/C-more-6.8-EA9-MCP-Server"
+Issues = "https://github.com/Gigaah/C-more-6.8-EA9-MCP-Server/issues"
+Changelog = "https://github.com/Gigaah/C-more-6.8-EA9-MCP-Server/blob/main/CHANGELOG.md"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cmore_ea9_programmer_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]
