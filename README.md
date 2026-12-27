@@ -1,6 +1,6 @@
 # C-more 6.8 EA9 MCP Server
 
-Production Windows 11 **Model Context Protocol (MCP)** server (`v1.0.0` — **41 tools, 4 resources, 3 prompts**) for automating **AutomationDirect C-more Programming Software Ver 6.8** (`C-more_EA9_V6\EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe` Project Simulator) across **C-more EA9 Series Touch Panels & Headless HDMI HMIs** (`EA9-T6CL-R`, `EA9-T6CL`, `EA9-T7CL-R`, `EA9-T7CL`, `EA9-T8CL`, `EA9-T10CL`, `EA9-T10WCL`, `EA9-T12CL`, `EA9-T15CL-R`, `EA9-T15CL`, `EA9-RHMI`) in **Google Antigravity**, Claude Desktop, and Cursor.
+Production Windows 11 **Model Context Protocol (MCP)** server (`v2.1.0` — **74 tools, 4 resources, 3 prompts**) for automating **AutomationDirect C-more Programming Software Ver 6.8** (`C-more_EA9_V6\EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe` Project Simulator) across **C-more EA9 Series Touch Panels & Headless HDMI HMIs** (`EA9-T6CL-R`, `EA9-T6CL`, `EA9-T7CL-R`, `EA9-T7CL`, `EA9-T8CL`, `EA9-T10CL`, `EA9-T10WCL`, `EA9-T12CL`, `EA9-T15CL-R`, `EA9-T15CL`, `EA9-RHMI`) in **Google Antigravity**, Claude Desktop, and Cursor.
 
 Built on top of the battle-tested **C-more v2.78 (EA7) V5.1 MCP Server** and every live lesson learned across 6 dense-screen HMI test passes — upgraded for C-more 6.8's `.eap9` projects, direct Win32 object creation commands (`50001..50255`), `.NET WinForms` (`ManagedPPG_EA*.dll`) property dialogs, and docked `DataGridView` `Property List`.
 
@@ -8,48 +8,52 @@ Coexists cleanly alongside **`cmore-programmer`** (EA7 v2.78) and **`domore-desi
 
 ---
 
-## One-Click Windows 11 Installation (`V1.0`)
+## One-Click Windows 11 Installation (`V2.1`)
 
 Double-click the single-file self-extracting installer in [`dist/`](dist/) (runs as a standard Windows user — **zero UAC elevation required**):
 
-- **Installer:** [`dist/C-more-6.8-EA9-MCP-InstallerV1.0.cmd`](dist/C-more-6.8-EA9-MCP-InstallerV1.0.cmd)
-- **Revision & Checksum History:** [`dist/C-more-6.8-EA9-MCP-InstallerV1.0-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV1.0-Revision-Notes--And-SHA256-Hashes.txt)
+- **Installer:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.1.cmd`](dist/C-more-6.8-EA9-MCP-InstallerV2.1.cmd)
+- **Revision & Checksum History:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.1-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.1-Revision-Notes--And-SHA256-Hashes.txt)
 
 Verify integrity in Windows PowerShell:
 ```powershell
-Get-FileHash .\dist\C-more-6.8-EA9-MCP-InstallerV1.0.cmd -Algorithm SHA256
+Get-FileHash .\dist\C-more-6.8-EA9-MCP-InstallerV2.1.cmd -Algorithm SHA256
 ```
 
 The 6-stage `SmartInstaller.ps1` wizard automatically:
 1. Verifies Windows 11 (64-bit, Build 22000+) and connectivity / offline wheels.
 2. Detects `C-more_EA9_V6\EA-PGM.exe` (`v6.81.0.0`), `EA-Run.exe` (Simulator), `EA9-Recovery.exe`, `HMIType.ini`, `Driver\DEVICE.INI`, UAC `VirtualStore` projects, and UIPI `RUNASADMIN` state.
 3. Acquires missing Visual C++ Runtime and Python 3.12 prerequisites (with explicit permission).
-4. Builds an isolated `.venv` virtual environment (`mcp`, `pydantic`, `pillow`, `pywinauto`, `pywin32`, `comtypes`).
+4. Builds an isolated `.venv` virtual environment (`mcp`, `pydantic`, `pillow`, `xlrd`, `xlwt`, `pywinauto`, `pywin32`, `comtypes`).
 5. Safely merges `cmore-ea9-programmer` into your **Antigravity** (`mcp_config.json`), Claude Desktop, or Cursor config (UTF-8 without BOM, timestamped backup, preserving sibling servers such as `cmore-programmer` and `domore-designer-brx`).
-6. Executes a live MCP stdio JSON-RPC handshake self-test (`cmore-ea9-mcp-verify`) across all **41 tools, 4 resources, and 3 prompts**.
+6. Executes a live MCP stdio JSON-RPC handshake self-test (`cmore-ea9-mcp-verify`) across all **74 tools, 4 resources, and 3 prompts**.
 
 ---
 
-## Core Capabilities
+## Core Capabilities (V2.1 — 74 Tools)
 
-### 1. Hybrid CSV-First Tag/Message/Event Engine & Do-more PLC Bridge
+### 1. Hybrid CSV + BIFF8 `.XLS` + UTF-16 Recipe Engines & Expanded PLC Tag Bridges
 - **Verified 9-Column C-more EA9 v6.8 Tag CSV Engine** (`cmore_generate_tag_csv`, `cmore_parse_tag_csv`, `cmore_validate_tags`, `cmore_import_tag_database`, `cmore_export_tag_database`):
   `"ProtocolID","DeviceName","TagName","DataType","DataCount","Retentive","Address","ArrayStart","ArrayEnd"`
-- **Do-more Designer -> C-more EA9 Tag Bridge** (`cmore_convert_domore_tags`): Converts Do-more Designer Element Documentation CSVs directly into C-more EA9 Tag CSVs for **Do-more Ethernet (`2510`)**, **Do-more Symbolic Ethernet (`2511`)**, **Do-more Serial (`2500`/`2501`)**, **Productivity Ethernet (`212`)**, or **Modbus TCP/IP (`211`)**.
-- **Message & Event Manager Databases** (`cmore_generate_message_csv`, `cmore_parse_message_csv`, `cmore_generate_event_csv`) and **EA9 Screen Layout Blueprint Planner** (`cmore_plan_screen_layout`, `320x240` through `1280x720`, Landscape & Portrait).
+- **Native BIFF8 `.XLS` Database Engines & Live Import/Export**:
+  - **Event Manager Database** (`cmore_generate_event_xls`, `cmore_parse_event_xls`, `cmore_import_event_manager`, `cmore_export_event_manager`) supporting both `Simple(Alarm)` (31 columns) and full `All` multi-action events (26 columns across all 11 EA9 action types).
+  - **Message Database** (`cmore_generate_message_xls`, `cmore_parse_message_xls`, `cmore_import_message_database`, `cmore_export_message_database` across Languages 1..9).
+  - **Multi-Language & Address Book `.XLS`** (`cmore_export_language_edit`, `cmore_update_language_xls`, `cmore_import_language_edit`, `cmore_generate_address_book_xls`, `cmore_import_address_book`, `cmore_export_address_book`).
+- **Unicode UTF-16LE Recipe Sheet Engine** (`cmore_generate_recipe_csv`, `cmore_parse_recipe_csv`, `cmore_import_recipe_sheet`, `cmore_export_recipe_sheet`).
+- **Expanded PLC-to-HMI Tag Bridges**:
+  - **Do-more Designer -> C-more EA9** (`cmore_convert_domore_tags`): Supports both built-in memory (`2510`) and **Do-more Symbolic Addressing (`2511`/`2501`)** for Heap/Struct nicknames (`OvenPID.SP`, `CycleTimer.ACC`, `CycleTimer.Done`).
+  - **CLICK / Productivity Series / Modbus -> C-more EA9** (`cmore_convert_plc_tags`).
+- **Atomic Project, Panel Manager & Panel Network Setup**: `cmore_create_project` (`40290`), `cmore_configure_panel_manager` (`40404`), and `cmore_configure_panel_network` (`40409`: Ethernet IP/DHCP, Web Server, FTP, Email SMTP, Remote Access).
 
-### 2. Direct Win32 + `.NET WinForms` 1-Pixel Visual Fidelity Engine (4K @ 250% HiDPI Verified)
-- **Per-Monitor V2 DPI Awareness & Unoccluded Screenshots**: Computes monitor-to-window virtualization scale (`240 / 96 = 2.5x` on 4K 250% displays) for DPI-unaware 32-bit `EA-PGM.exe`, plus cropped `PrintWindow(PW_RENDERFULLCONTENT)` PNG capture (`cmore_screenshot`).
-- **Zero-Drag Direct Object Creation & WinForms Styling (`cmore_place_objects_batch`)**:
-  - Disables `Snap Objects to Grid` (`40194`) via `WM_INITMENUPOPUP` + `GetMenuState(MF_CHECKED)` (`cmore_set_grid_options`).
-  - Dispatches each object's native EA9 Win32 creation `WM_COMMAND` (`50001..50255`) and clicks directly onto the Workspace canvas — **zero `Object List` scrolling and zero drag-drop misses**.
-  - Configures EA9's `.NET WinForms` (`ManagedPPG_EA*.dll`) dialogs without COM-blocking `Invoke()`, explicitly excluding `groupBox_General_Label` descendants.
-  - **Sub-Second (`<1 s`) 1-Pixel Geometry**: Anchors directly to the inner WinForms `DataGridView` HWND in docked `Property List` (`aid=661`), toggles `Edit Mode: ON` once, and writes exact `Left`, `Top`, `Width`, `Height` via `{F2}{HOME}+{END}<val>{ENTER}`.
-  - **Full 128-Swatch Palette, Typography & Numeric Formatting**: Supports swatch indices `0..127`, named industrial colors (`dos_blue`=`34`, `navy`=`54`, `red`=`112`, `button_grey`=`10`, `green`=`31`, `yellow`=`127`, `tan`=`111`, `silver`=`12`, `off_white`=`14`, `white`=`15`, `black`=`0`, `dark_grey`=`7`), `#RRGGBB` hex, multiline `\n` captions, `bold: true` via `Font Format Setting`, `font_size`, 3×3 alignment, `leading_zeros` / `zero_fill`, `Simulate=OFF`, and fail-fast `<1 ms` pre-GUI validation.
-- **Screen Management**: `cmore_switch_screen` (`Navigation` `aid=102`), `cmore_new_screen`, `cmore_clear_screen`, `cmore_configure_screen` (rename, 128-swatch `background_color`, and `View` tab `background_screen`), and `cmore_configure_plc_to_panel` (WinForms `PLC <-> Panel`).
+### 2. Direct Win32 + `.NET WinForms` Multi-Tab Object Placement & Screen/Object CRUD
+- **Per-Monitor V2 DPI Awareness & Unoccluded Screenshots**: Computes monitor-to-window virtualization scale (`240 / 96 = 2.5x` on 4K 250% displays) plus cropped `PrintWindow(PW_RENDERFULLCONTENT)` PNG capture (`cmore_screenshot`) and batch screen image export (`cmore_export_screen_images`).
+- **Zero-Drag Direct Object Creation & Multi-Tab Complex Objects (`cmore_place_objects_batch`)**:
+  - Dispatches native Win32 creation `WM_COMMAND`s (`50001..50255`) and configures `.NET WinForms` (`ManagedPPG_EA*.dll`) dialogs across `General`, `Message`, `Pen`, `Display`, `Option`, and `Password` tabs — including `Multi-State Text Indicator` (`states`), `Line Trend Graph` (`pens` 1..16 + axis scale), `Call Recipe` (`recipe_sheet`), `Alarm List`, `Popup Window Frame`, `QR`, universal `visibility_tag`, and `password_groups`.
+  - **Sub-Second (`<1 s`) 1-Pixel Geometry & Existing-Object CRUD**: `cmore_list_screens`, `cmore_manage_screen` (`new`/`duplicate`/`delete`/`copy`/`paste`), `cmore_list_screen_objects` (reads docked `Property List` `aid=661` object dropdown), and `cmore_modify_screen_object` (select any existing object by name -> 1px resize/move, dialog edit, delete, duplicate, lock/unlock, hide/show, or z-order).
+- **Project Reuse & Diagnostics Readback**: `cmore_import_project_data` (`40297`), `cmore_get_project_diagnostics` (`Project Information` `40419`, `Tag Cross Reference` `40395`, `Runtime Memory` `40552`), and `cmore_inspect_data_logging`.
 
-### 3. Industrial Safety Interlocks
-- Safe offline validation in **C-more EA9 Project Simulator** (`EA-Run.exe` via `cmore_launch_simulator`, `WM_COMMAND 40325`).
+### 3. Interactive `EA-Run.exe` Simulator Control & Industrial Safety Interlocks
+- **Interactive Simulator Automation** (`cmore_launch_simulator` + `cmore_simulator_control`): Read and write simulated tag values (`get_tags`, `set_tag`), switch screens (`switch_screen`), tap logical `(x, y)` coordinates on the `EA9-Run` touch canvas (`tap`), and cleanly stop `EA-Run.exe` (`stop`).
 - All live physical EA9 panel commands (`cmore_transfer_to_panel`, `cmore_read_from_panel`, `cmore_panel_command`) require explicit `confirm_live_panel=True`.
 - Automatic timestamped backups before project/CSV writes and JSONL audit logging (`~/.cmore-ea9-programmer-mcp/audit.jsonl`).
 
@@ -59,13 +63,14 @@ The 6-stage `SmartInstaller.ps1` wizard automatically:
 
 ```text
 ├── dist/
-│   ├── C-more-6.8-EA9-MCP-InstallerV1.0.cmd
-│   └── C-more-6.8-EA9-MCP-InstallerV1.0-Revision-Notes--And-SHA256-Hashes.txt
+│   ├── C-more-6.8-EA9-MCP-InstallerV2.1.cmd
+│   └── C-more-6.8-EA9-MCP-InstallerV2.1-Revision-Notes--And-SHA256-Hashes.txt
 ├── src/cmore_ea9_programmer_mcp/
-│   ├── server.py             # FastMCP server (41 tools, 4 resources, 3 prompts, HTTP port 8767)
+│   ├── server.py             # FastMCP server (74 tools, 4 resources, 3 prompts, HTTP port 8767)
 │   ├── cmore_controller.py   # High-level EA-PGM.exe v6.8 & EA-Run.exe orchestration
-│   ├── win_uia.py            # Win11 4K HiDPI Win32 + .NET WinForms automation engine
-│   ├── cmore_csv.py          # 9-col Tag CSV, Do-more bridge, Message/Event CSVs & EA9 layout planner
+│   ├── win_uia.py            # Win11 4K HiDPI Win32 + .NET WinForms + Simulator automation engine
+│   ├── cmore_csv.py          # 9-col Tag CSV, Do-more Symbolic bridge & EA9 layout planner
+│   ├── cmore_xls_recipe.py   # BIFF8 .XLS (Event/Message/Address/Language), UTF-16 Recipe & CLICK/Productivity bridges
 │   ├── knowledge.py          # 11 EA9 models, 21 protocols, 53 HMI objects (cmd_id 50001..50255), 128 colors
 │   ├── safety.py             # Live-panel confirmation interlocks, backups & JSONL audit log
 │   ├── config.py             # C-more_EA9_V6 discovery, PE version reader & UAC VirtualStore lookup
@@ -97,6 +102,25 @@ To rebuild the single-file self-extracting `.cmd` installer after making changes
 ```powershell
 .\.venv\Scripts\python.exe scripts\build_installer_bundle.py
 ```
+
+---
+
+## Revision History (`V1.0` -> `V2.1`)
+
+- **`V2.1` (`v2.1.0` — 2026-12-27) — 100% Zero-Touch `74 / 74` Live Verification Hardening:**
+  - Live-tested every single tool (`74 / 74` tools, `4 / 4` resources) against live `EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe` on Windows 11 4K HiDPI (`250%`).
+  - Hardened atomic `Delete Screen` (`40219` `SysListView32` row selection + confirmation + clean close) in `cmore_manage_screen(action="delete")` and `Rename Screen` (`Edit 1320` + `Edit 1322` + `Rename`) + `Screen Option` close in `cmore_configure_screen`.
+  - Added `text` alias support for `Static Text` / single-caption live edits in `cmore_modify_screen_object(action="edit")`.
+  - Upgraded `_enum_hwnd_controls` to cross-process `WM_GETTEXT` (`_get_hwnd_text`) so `cmore_get_project_diagnostics` reads and updates all `Project Information` (`40419`) fields reliably (with `Author`/`Comments` aliases) and auto-refreshes (`cid=4053`) + `{ESC}`-closes modeless `Tag Cross Reference` (`40395`).
+  - Added explicit Productivity Series shorthand data types (`BO` -> `Discrete`, `F32` -> `Floating_PT_32`, `S32` -> `Signed_int_32`, `U32` -> `Unsigned_int_32`, `STR` -> `ASCII_String`) in `cmore_convert_plc_tags` and FTP/Mail Address Book `id`/`ip_address`/`name` field aliases in `cmore_generate_address_book_xls`.
+- **`V2.0` (`v2.0.0` — 2026-12-27) — Complete Tier 1, Tier 2 & Tier 3 EA9 Automation Suite (`41` -> `74` Tools):**
+  - Native BIFF8 `.XLS` offline engines + live two-step Import/Export for **Event Manager** (`Simple(Alarm)` & 11-action `All`), **Message Database** (Languages `1..9`), **Address Book** (`MailAddrBook` & `FTPAddrBook`), and **Language Edit** (`Lang`), plus UTF-16LE `!Tag:Type` **Recipe Sheet** engine & live sync.
+  - Atomic **Project Creation** (`cmore_create_project`), **Panel Manager** (`cmore_configure_panel_manager`), and **Panel Network** (`cmore_configure_panel_network`: IP/DHCP, Web, FTP, SMTP, Remote Access).
+  - Multi-tab complex HMI object placement (`Multi-State Text Indicator`, `Line Trend Graph` pens `1..16`, `Call Recipe`, `Popup Window Frame`, `QR`, `visibility_tag`, `password_groups`), Screen/Object inventory & 1px CRUD (`cmore_list_screens`, `cmore_manage_screen`, `cmore_list_screen_objects`, `cmore_modify_screen_object`), Do-more Symbolic (`2511`) & CLICK/Productivity/Modbus tag bridges, batch screen image export, project data reuse, diagnostics, and interactive **`EA-Run.exe` Simulator Control** (`cmore_simulator_control`).
+- **`V1.0` (`v1.0.0` — 2026-12-26) — Initial Production Release (`41` Tools):**
+  - Direct Win32 object creation (`50001..50255`), `.NET WinForms` (`ManagedPPG_EA*.dll`) non-blocking dialog engine, sub-second 1px `Property List` `DataGridView` geometry, 9-column EA9 Tag CSV two-step Import/Export, hardware safety interlocks, and single-file Windows 11 self-extracting `.cmd` installer.
+
+Full release notes & SHA-256 checksum history: [`CHANGELOG.md`](CHANGELOG.md) and [`dist/C-more-6.8-EA9-MCP-InstallerV2.1-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.1-Revision-Notes--And-SHA256-Hashes.txt).
 
 ## License
 

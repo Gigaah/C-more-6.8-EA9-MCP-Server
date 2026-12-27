@@ -24,7 +24,7 @@ from mcp.client.stdio import stdio_client
 from .config import ServerConfig, discover_cmore_installation, is_process_elevated
 
 AUTOMATIONDIRECT_CMORE_URL = "https://www.automationdirect.com/c-more/ea9/software"
-EXPECTED_TOOL_COUNT = 41
+EXPECTED_TOOL_COUNT = 74
 EXPECTED_RESOURCE_COUNT = 4
 EXPECTED_PROMPT_COUNT = 3
 
@@ -143,6 +143,8 @@ def check_python_dependencies() -> dict[str, Any]:
         ("mcp", "mcp.server.fastmcp"),
         ("pydantic", "pydantic"),
         ("pillow", "PIL.Image"),
+        ("xlrd", "xlrd"),
+        ("xlwt", "xlwt"),
         ("cmore_ea9_programmer_mcp", "cmore_ea9_programmer_mcp.server"),
     ]
     if sys.platform == "win32":

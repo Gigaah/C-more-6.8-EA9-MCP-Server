@@ -1,0 +1,174 @@
+================================================================================
+C-MORE PROGRAMMING SOFTWARE VER 6.8 (EA9 SERIES) MCP SERVER (WINDOWS 11)
+INSTALLER V2.1 -- REVISION NOTES HISTORY & SHA-256 HASHES
+================================================================================
+Release Date      : 2026-12-27
+Current Version   : V2.1 (Package v2.1.0 -- 74 Tools, 4 Resources, 3 Prompts)
+Installer File    : C-more-6.8-EA9-MCP-InstallerV2.1.cmd
+Privilege Model   : Standard User (Medium Integrity / Zero UAC Elevation Required)
+Target Platform   : Windows 11 (64-bit) + AutomationDirect C-more Ver 6.8 (EA9)
+Coexistence       : Installs to %LOCALAPPDATA%\C-more-EA9-Programmer-MCP as
+                    'cmore-ea9-programmer' (HTTP port 8767) alongside EA7 & BRX
+================================================================================
+
+CURRENT RELEASE (V2.1) SHA-256 CHECKSUMS
+----------------------------------------
+1cbe0805f8e59a56a5064dc58b41ceeb9f25ec6115fc19dd5b60f55e6dd9948a  C-more-6.8-EA9-MCP-InstallerV2.1.cmd
+  File Size                  : 223,970 bytes
+  Embedded Payload SHA-256   : 26a1b562de9c65e2b10c25265740087bfa3aad28197e82513339422eb5a6f9e6
+  Embedded Payload Size      : 162,011 bytes (27 bundled files)
+
+Windows PowerShell Verification Command:
+  Get-FileHash .\C-more-6.8-EA9-MCP-InstallerV2.1.cmd -Algorithm SHA256
+
+Packaging Note (V1.0+):
+  No separate .zip archive is generated because the single-file self-extracting
+  installer (C-more-6.8-EA9-MCP-InstallerV2.1.cmd) already embeds and SHA-256
+  verifies the complete archive automatically before launching SmartInstaller.ps1.
+
+================================================================================
+COMPLETE REVISION HISTORY (V1.0 -> V2.1)
+================================================================================
+
+--------------------------------------------------------------------------------
+VERSION 2.1 (2026-12-27) -- 100% Zero-Touch 74/74 Live Verification Hardening
+--------------------------------------------------------------------------------
+File Names & SHA-256 Hashes:
+  * C-more-6.8-EA9-MCP-InstallerV2.1.cmd (223,970 bytes)
+      SHA-256          : 1cbe0805f8e59a56a5064dc58b41ceeb9f25ec6115fc19dd5b60f55e6dd9948a
+      Embedded Payload : 26a1b562de9c65e2b10c25265740087bfa3aad28197e82513339422eb5a6f9e6
+  * C-more-6.8-EA9-MCP-InstallerV2.1-Revision-Notes--And-SHA256-Hashes.txt
+  * Standalone .zip    : Not generated (single-file .cmd only)
+
+Fixes & Hardening in V2.1 (74/74 Tools Verified 100% Zero-Touch on EA-PGM.exe v6.81):
+  1. Atomic Screen Deletion & Rename/Option Dialog Hardening:
+     - cmore_manage_screen(action='delete') now selects the target screen row
+       inside Delete Screen (40219) SysListView32 (aid=104), clicks Delete
+       (aid=1), confirms #32770 Yes (aid=6), and closes Delete Screen (aid=2)
+       with zero residual modal dialogs.
+     - cmore_configure_screen populates both To -> Screen Number (Edit 1320)
+       and To -> Screen Name (Edit 1322) and clicks Rename (Button 1) in
+       Rename Screen (40218), preventing Error GUI-015, and ensures Screen
+       Option (40223) closes cleanly after swatch selection.
+  2. Existing-Object Text Editing & Cross-Process Diagnostics Readback:
+     - cmore_modify_screen_object(action='edit') and configure_ea9_object_dialog
+       now accept 'text' alongside 'label' so Static Text and single-caption
+       objects update seamlessly during live edits.
+     - _enum_hwnd_controls upgraded from GetWindowTextW to cross-process
+       WM_GETTEXT (_get_hwnd_text) so cmore_get_project_diagnostics reads and
+       updates all Project Information (40419) fields (1437, 1332, 1334, 1339,
+       1340, 1314) reliably with case-insensitive Author/Comments aliases, plus
+       auto-Refresh (cid=4053) and {ESC} dismissal on modeless Tag Cross
+       Reference (40395).
+  3. Productivity Series Tag Types & FTP/Mail Address Book Field Aliases:
+     - cmore_convert_plc_tags(plc_family='productivity') maps Productivity
+       shorthand types & System ID prefixes accurately (BO/C- -> Discrete,
+       F32/F32- -> Floating_PT_32, S32 -> Signed_int_32, U32 -> Unsigned_int_32,
+       STR -> ASCII_String).
+     - cmore_generate_address_book_xls(book_type='ftp') maps non-numeric 'id'
+       values directly to EA9's FTP username ('ID') column while auto-numbering
+       FTPAddrID, and supports name/ip_address/address field aliases.
+
+--------------------------------------------------------------------------------
+VERSION 2.0 (2026-12-27) -- Complete Tier 1, Tier 2 & Tier 3 EA9 Automation Suite
+--------------------------------------------------------------------------------
+File Names & SHA-256 Hashes:
+  * C-more-6.8-EA9-MCP-InstallerV2.0.cmd (219,894 bytes)
+      SHA-256          : 63db7e8e06984c7bdbaf05ce189d48be2f13a2ea9fa16f6271715163d7fc6663
+      Embedded Payload : 4871606893c925930e4c798938afacc525601de0168e67f4dd61341a74c81a33
+  * C-more-6.8-EA9-MCP-InstallerV2.0-Revision-Notes--And-SHA256-Hashes.txt
+  * Standalone .zip    : Not generated (single-file .cmd only)
+
+New in V2.0 (74 Tools -- Live-Verified Against EA-PGM.exe v6.81.0.0 & EA-Run.exe):
+  1. Tier 1 -- Native BIFF8 .XLS Databases, Project/Panel Setup, Object CRUD & Simulator:
+     - Native BIFF8 .XLS (OLE2 xlwt/xlrd) generator, parser, and live two-step
+       Import/Export for Event Manager Database (40439/40442, supporting both
+       31-column Simple(Alarm) and 26-column All 11-action formats) and Message
+       Database (40372/40298, 19-column sheet='Message', Languages 1..9).
+     - Atomic Project Creation (cmore_create_project automating 40290 Start a
+       Project: Panel Type, Orientation, [All] Brand Filter + PLC Protocol) and
+       Panel Manager Configuration (cmore_configure_panel_manager automating
+       40404 for panel model, start screen, screensaver, and DEV001 PLC IP/port).
+     - Screen Inventory & Existing-Object CRUD (cmore_list_screens,
+       cmore_manage_screen for new/duplicate/delete/copy/paste,
+       cmore_list_screen_objects via docked Property List ComboBox, and
+       cmore_modify_screen_object for 1px resize/move, dialog edit, delete,
+       duplicate, lock/unlock, hide/show, and z-order).
+     - Interactive EA-Run.exe Simulator Control (cmore_simulator_control:
+       status, get_tags, set_tag via Tag List cid=1005 + Edit cid=1007,
+       switch_screen via Screen List cid=1008, HiDPI-scaled touch tap on
+       EA9-Run canvas, and clean stop).
+  2. Tier 2 -- Multi-Tab Complex Objects, UTF-16 Recipes, PLC Bridges & Screen Images:
+     - Multi-tab complex object support in cmore_place_objects_batch: Multi-State
+       Text Indicator (Message tab states/colors), Line Trend Graph (Pen tab
+       pens 1..16 + axis scale), Call Recipe / Recipe (recipe_sheet binding &
+       write_event_tag), Alarm List (Display confirm buttons), Popup Window
+       Frame (popup_screen + title_text), QR (qr_text + error_level), universal
+       Option-tab visibility_tag, and Password-tab password_groups.
+     - Unicode UTF-16LE tab-delimited Recipe Sheet (!Tag:Type) generator, parser,
+       and live Recipe Database (40401) importer/exporter.
+     - Expanded PLC Tag Bridges: Do-more Symbolic Addressing (2511/2501) support
+       for Heap/Struct nicknames (OvenPID.SP, CycleTimer.ACC/.Done) plus CLICK,
+       Productivity Series, and Modbus Tag CSV bridge (cmore_convert_plc_tags).
+     - Batch Export Screen Images (cmore_export_screen_images automating 40296).
+  3. Tier 3 -- Panel Network, Multi-Language/Address Book XLS & Project Diagnostics:
+     - Panel Network Configuration (cmore_configure_panel_network automating
+       40409 across Panel Name, Ethernet IP/DHCP, Web Server, FTP, Email SMTP,
+       and Remote Access).
+     - Multi-Language Language Edit .XLS (40376/40369) & Mail/FTP Address Book
+       .XLS (40374/40367) offline generators/updaters and live Import/Export.
+     - Project Reuse & Diagnostics Readback: cmore_import_project_data (40297),
+       cmore_get_project_diagnostics (Project Info 40419, Tag Cross Reference
+       counts 40395, Runtime Memory usage 40552), and cmore_inspect_data_logging.
+
+--------------------------------------------------------------------------------
+VERSION 1.0 (2026-12-26) -- Production C-more 6.8 (EA9) MCP Server (Built on EA7 V5.1)
+--------------------------------------------------------------------------------
+File Names & SHA-256 Hashes:
+  * C-more-6.8-EA9-MCP-InstallerV1.0.cmd (154,456 bytes)
+      SHA-256          : 8e51c82f5ab8fb1f86d2d52df9a88cd75202ee9f5224c839f32a38c0a6afd5f5
+      Embedded Payload : ae2ab877db3dba4d9c5e8be77f9acb56898c89c89615e18d936edee90ac7defa
+  * C-more-6.8-EA9-MCP-InstallerV1.0-Revision-Notes--And-SHA256-Hashes.txt
+  * Standalone .zip    : Not generated (single-file .cmd only)
+
+Architecture & All EA7 V1.0-V5.1 Lessons Learned Applied to C-more 6.8 (EA9):
+  1. Full C-more EA9 Series Hardware, Protocol & Menu Knowledge Base:
+     - All 11 EA9 panel models verified from HMIType.ini & EA_.ini: EA9-T6CL-R,
+       EA9-T6CL (320x240), EA9-T7CL-R, EA9-T7CL (800x480), EA9-T8CL, EA9-T10CL,
+       EA9-T12CL (800x600), EA9-T10WCL (1024x600), EA9-T15CL-R, EA9-T15CL
+       (1024x768), and EA9-RHMI headless HDMI (1280x720), supporting Landscape
+       and Portrait layout planning.
+     - 21 verified EA9 PLC protocols from Driver\DEVICE.INI including Do-more
+       Ethernet (2510), Do-more Symbolic Ethernet (2511), Do-more Serial (2500/
+       2501), Productivity Ethernet (212), Modbus TCP (211), and EtherNet/IP
+       (409/415).
+     - Exact EA9 v6.8 PE RT_MENU command IDs (file.simulation=40325,
+       tool.tag_cross_reference=40395, database.tag_name=40396,
+       database.message=40397, database.event_manager=40398,
+       database.log_manager=40635, tool.runtime_memory=40552).
+  2. Direct Win32 Object Creation (50001..50255) -- Zero Drag-Drop Misses:
+     - EA9's Object List SysListView32 (40450) is owner-drawn with empty item
+       strings; instead of fragile scrolling/dragging, cmore_place_objects_batch
+       dispatches each object's native Win32 creation WM_COMMAND (50001..50255)
+       and clicks directly onto the 4K HiDPI-scaled Workspace canvas.
+  3. Native .NET WinForms ManagedPPG_EA*.dll Dialog Engine (Zero COM Deadlocks):
+     - Non-blocking WinForms button clicks (physical click_screen / BM_CLICK)
+       eliminating UIA Invoke() 60-second modal COM deadlocks.
+     - Scoped General-tab automation_id indexing that explicitly excludes
+       groupBox_General_Label descendants so object text, font, color, and
+       alignment never target disabled Label controls.
+     - Automated 128-swatch 16x8 color pickers, multiline '\n' captions, Font
+       Format Setting (bold + font_size), Numeric Total/Fractional Digits +
+       Leading Zeros (zero_fill), Dynamic Text dual-tag (trigger_tag +
+       string_tag), Frame Type ('None'/'Default'), Simulate=OFF, and automatic
+       'Tag Name - Add' (<INTERNAL>) handling.
+  4. Sub-Second (<1s) 1-Pixel Geometry via EA9 Docked Property List DataGridView:
+     - Anchors directly to the inner WinForms grid HWND (immune to UIA's +97px
+       DataGridView header offset bug on 250% DPI), enables Edit Mode=ON once,
+       and writes Left, Top, Width, Height via {F2}{HOME}+{END}<val>{ENTER}.
+  5. EA9 Two-Step Tag CSV Import/Export, Screen Option & Clean Coexistence:
+     - Verified 9-column EA9 Tag CSV schema, WinForms Export Tag Name Database
+       (40371), and EA9's two-step Import (#32770 Open FIRST -> WinForms Import).
+     - Double-click Screen Option background swatch (cid=1316) -> 128-swatch
+       Background Color picker, untitled startup #32770 filter, and isolated
+       'cmore-ea9-programmer' installation alongside EA7 & Do-more Designer.

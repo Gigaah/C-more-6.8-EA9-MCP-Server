@@ -1,0 +1,1557 @@
+"""Offline C-more EA9 v6.8 Binary .XLS (BIFF8), UTF-16 Recipe Sheet & Expanded PLC Tag Bridge Engines.
+
+Every schema in this module was reverse-engineered and verified directly against real files exported
+from live AutomationDirect C-more Programming Software Ver 6.81.0.0 (`EA-PGM.exe`):
+  1. Event Manager Database `.XLS` (`sheet='EventMgr'`, BIFF8 OLE2 via `xlwt`/`xlrd`):
+     - `Simple(Alarm)` format (31 columns, `_DO NOT MODIFY THIS ROW_` + `'*'*256` on cols 14..30,
+       3 trailing blank rows + `End Of Record (DO NOT MODIFY THIS ROW)`).
+     - `All` multi-action format (26 columns, rows 1..4 trigger legend, row 5 `_DO NOT MODIFY THIS ROW_`
+       + `'*'*256` on cols 3..25, rows 6..16 11-action legend, `'N-00'` trigger rows + `'N-01'..'N-16'`
+       action rows, 3 trailing blank rows + `End Of Record (DO NOT MODIFY THIS ROW)`).
+  2. Message Database `.XLS` (`sheet='Message'`, 19 columns, row 1 Excel Boolean `False` on cols 2,4,6,7
+     and `'_DO NOT MODIFY THIS ROW_' + '*'*232` on `String1` + `'*'*256` on `String2..String9`).
+  3. Address Book `.XLS` (`MailAddrBook` 4-col `(Mail)<stem>.XLS` & `FTPAddrBook` 8-col `(FTP)<stem>.XLS`).
+  4. Multi-Language `Language Edit` `.XLS` (`sheet='Lang'`, 13 columns, preserving `Key1..Key4` and
+     updating `Language1..Language9`).
+  5. Recipe Sheet Unicode `.CSV` (UTF-16LE with BOM `\\xff\\xfe`, tab-delimited `\\t`, `!TagName[:Type]`
+     header row, `'String` single-quote prefix for string cells and row names).
+  6. CLICK / Productivity / Modbus PLC Tag CSV -> C-more EA9 9-column Tag Name Database CSV bridge.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+import xlrd
+import xlwt
+
+from .cmore_csv import CmoreTagRecord, generate_tag_csv, validate_tags
+from .knowledge import resolve_cmore_color_index
+
+# =============================================================================
+# TagDataType Short Codes in Event Manager .XLS (Verified from live v6.81 XLS)
+# =============================================================================
+
+CMORE_TO_EVENT_DTYPE: dict[str, str] = {
+    "DISCRETE": "D",
+    "D": "D",
+    "BIT": "D",
+    "BOOL": "D",
+    "BCD_INT_16": "BCD16",
+    "BCD16": "BCD16",
+    "BCD_INT_32": "BCD32",
+    "BCD32": "BCD32",
+    "UNSIGNED_INT_16": "U16",
+    "U16": "U16",
+    "US16": "U16",
+    "UNSIGNED_INT_32": "U32",
+    "U32": "U32",
+    "US32": "U32",
+    "SIGNED_INT_16": "S16",
+    "S16": "S16",
+    "SIGNED_INT_32": "S32",
+    "S32": "S32",
+    "FLOATING_PT_32": "F32",
+    "F32": "F32",
+    "FLOAT": "F32",
+    "REAL": "F32",
+    "ASCII_STRING": "STR",
+    "STR": "STR",
+    "STRING": "STR",
+}
+
+EVENT_TAG_WRITE_DATA_TYPE: dict[str, str] = {
+    "D": "Discrete",
+    "BCD16": "BCD",
+    "BCD32": "BCD",
+    "U16": "Unsigned Decimal",
+    "U32": "Unsigned Decimal",
+    "S16": "Signed Decimal",
+    "S32": "Signed Decimal",
+    "F32": "Floating Point",
+    "STR": "ASCII",
+}
+
+
+def normalize_event_tag_dtype(raw: str | None) -> str:
+    """Normalize a C-more or short data type name to EA9 EventMgr code ('D', 'U16', 'S16', 'U32', 'S32', 'F32', 'BCD16', 'BCD32', 'STR')."""
+    if not raw:
+        return "D"
+    key = str(raw).strip().upper().replace(" ", "_").replace("-", "_")
+    return CMORE_TO_EVENT_DTYPE.get(key, str(raw).strip().upper())
+
+
+def _bool_str(val: Any, default: bool = False) -> str:
+    if val is None:
+        return "True" if default else "False"
+    if isinstance(val, bool):
+        return "True" if val else "False"
+    s = str(val).strip().lower()
+    if s in ("1", "true", "yes", "on"):
+        return "True"
+    if s in ("0", "false", "no", "off"):
+        return "False"
+    return "True" if default else "False"
+
+
+def _as_bool(val: Any, default: bool = False) -> bool:
+    return _bool_str(val, default=default) == "True"
+
+
+_SYSWOW64_POWERSHELL = r"C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe"
+
+_JET_WRITER_PS1 = r'''
+param([string]$SpecJsonPath)
+$ErrorActionPreference = 'Stop'
+$raw = [System.IO.File]::ReadAllText($SpecJsonPath, [System.Text.Encoding]::UTF8)
+$spec = ConvertFrom-Json $raw
+$outPath = [string]$spec.output_path
+if (Test-Path $outPath) { Remove-Item -Path $outPath -Force }
+$cs = 'Provider=Microsoft.Jet.OLEDB.4.0;Data Source=' + $outPath + ';Extended Properties="Excel 8.0;HDR=YES;"'
+$conn = New-Object System.Data.OleDb.OleDbConnection($cs)
+$conn.Open()
+try {
+    $colDefs = New-Object System.Collections.Generic.List[string]
+    $colNames = New-Object System.Collections.Generic.List[string]
+    $paramHolders = New-Object System.Collections.Generic.List[string]
+    $idx = 0
+    foreach ($c in $spec.columns) {
+        $cn = [string]$c.name
+        $ct = [string]$c.sql_type
+        $colDefs.Add("[$cn] $ct")
+        $colNames.Add("[$cn]")
+        $paramHolders.Add("?")
+        $idx++
+    }
+    $tbl = [string]$spec.sheet_name
+    $createCmd = $conn.CreateCommand()
+    $createCmd.CommandText = "CREATE TABLE [$tbl] (" + ($colDefs -join ", ") + ")"
+    [void]$createCmd.ExecuteNonQuery()
+
+    $insertSql = "INSERT INTO [$tbl] (" + ($colNames -join ", ") + ") VALUES (" + ($paramHolders -join ", ") + ")"
+    foreach ($row in $spec.rows) {
+        $insCmd = $conn.CreateCommand()
+        $insCmd.CommandText = $insertSql
+        for ($i = 0; $i -lt $spec.columns.Count; $i++) {
+            $val = $row[$i]
+            $ct = [string]$spec.columns[$i].sql_type
+            $p = $insCmd.CreateParameter()
+            if ($null -eq $val -or ($ct -eq 'DOUBLE' -and [string]$val -eq '')) {
+                $p.Value = [System.DBNull]::Value
+            } elseif ($ct -eq 'BIT') {
+                $p.DbType = [System.Data.DbType]::Boolean
+                $p.Value = [bool]$val
+            } elseif ($ct -eq 'DOUBLE') {
+                $p.DbType = [System.Data.DbType]::Double
+                $p.Value = [double]$val
+            } else {
+                $s = [string]$val
+                if ($s -eq '') {
+                    $p.Value = [System.DBNull]::Value
+                } else {
+                    $p.DbType = [System.Data.DbType]::String
+                    $p.Value = $s
+                }
+            }
+            [void]$insCmd.Parameters.Add($p)
+        }
+        [void]$insCmd.ExecuteNonQuery()
+    }
+} finally {
+    $conn.Close()
+}
+'''
+
+
+def _write_workbook_jet_or_xlwt(
+    *,
+    sheet_name: str,
+    columns: list[tuple[str, str]],
+    rows: list[list[Any]],
+    output_path: Path,
+) -> str:
+    """Write a native C-more EA9 `.XLS` using 32-bit `Microsoft.Jet.OLEDB.4.0` on Windows (with `xlwt` fallback)."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32" and Path(_SYSWOW64_POWERSHELL).is_file():
+        spec_payload = {
+            "output_path": str(output_path),
+            "sheet_name": sheet_name,
+            "columns": [{"name": cn, "sql_type": st} for cn, st in columns],
+            "rows": rows,
+        }
+        with tempfile.TemporaryDirectory(prefix="cmore_ea9_jet_") as tmp_d:
+            td = Path(tmp_d)
+            ps1_file = td / "write_jet.ps1"
+            json_file = td / "spec.json"
+            ps1_file.write_text(_JET_WRITER_PS1, encoding="utf-8")
+            json_file.write_text(json.dumps(spec_payload), encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    _SYSWOW64_POWERSHELL,
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(ps1_file),
+                    str(json_file),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            if proc.returncode == 0 and output_path.is_file() and output_path.stat().st_size > 0:
+                return "jet_oledb_4.0"
+
+    # Cross-platform / non-Windows fallback via xlwt
+    wb = xlwt.Workbook()
+    ws = wb.add_sheet(sheet_name)
+    for c_idx, (cn, _) in enumerate(columns):
+        ws.write(0, c_idx, cn)
+    for r_idx, row in enumerate(rows, start=1):
+        for c_idx, val in enumerate(row):
+            if val is not None and val != "":
+                ws.write(r_idx, c_idx, val)
+    wb.save(str(output_path))
+    return "xlwt"
+
+
+def _color_str(val: Any, default: int = 0) -> str:
+    if val is None or str(val).strip() == "":
+        return str(default)
+    idx = resolve_cmore_color_index(val)
+    return str(default if idx is None else idx)
+
+
+# =============================================================================
+# 1. Event Manager Database .XLS (Simple(Alarm) & All Multi-Action Formats)
+# =============================================================================
+
+EVENT_SIMPLE_HEADERS: list[str] = [
+    "EventNo",
+    "EventName",
+    "TagName",
+    "TagDataType",
+    "AlarmState",
+    "LimitMin",
+    "LimitMax",
+    "Week",
+    "StartTime",
+    "EndTime",
+    "AllDayEvent",
+    "EveryHour",
+    "EveryMin",
+    "Valid",
+    "Text1",
+    "Text2",
+    "Text3",
+    "Text4",
+    "Text5",
+    "Text6",
+    "Text7",
+    "Text8",
+    "Text9",
+    "Log",
+    "Confirmation",
+    "AlarmSave",
+    "AlarmDisplay",
+    "AlarmTextColor",
+    "AlarmBackColor",
+    "AlarmTextBlink",
+    "AlarmBackBlink",
+]
+
+EVENT_ALL_HEADERS: list[str] = ["EventNo", "EventType", "EventName"] + [f"Field{i}" for i in range(1, 24)]
+EVENT_EOR_SENTINEL = "End Of Record (DO NOT MODIFY THIS ROW)"
+EVENT_DO_NOT_MODIFY = "_DO NOT MODIFY THIS ROW_"
+_STARS_256 = "*" * 256
+
+
+class _GridCollector:
+    """In-memory 2D cell collector mirroring `ws.write(r, c, val)` for `_write_workbook_jet_or_xlwt`."""
+
+    def __init__(self, ncols: int) -> None:
+        self.ncols = ncols
+        self._cells: dict[tuple[int, int], Any] = {}
+        self.max_row = 0
+
+    def write(self, r: int, c: int, val: Any) -> None:
+        if c < self.ncols:
+            self._cells[(r, c)] = val
+            if r > self.max_row:
+                self.max_row = r
+
+    def to_data_rows(self) -> list[list[Any]]:
+        """Return rows `1..max_row` (excluding row 0 column headers)."""
+        rows: list[list[Any]] = []
+        for r in range(1, self.max_row + 1):
+            rows.append([self._cells.get((r, c), None) for c in range(self.ncols)])
+        return rows
+def _write_event_all_legend_rows(ws: Any) -> None:
+    for c, h in enumerate(EVENT_ALL_HEADERS):
+        ws.write(0, c, h)
+
+    # Row 1: EventTag
+    ws.write(1, 1, "EventTag")
+    for idx, lbl in enumerate(("TagName", "TagDataType", "AlarmState", "LimitMin", "LimitMax"), start=3):
+        ws.write(1, idx, lbl)
+
+    # Row 2: EventDate (cols 8..13)
+    ws.write(2, 1, "EventDate")
+    for idx, lbl in enumerate(("Week", "StartTime", "EndTime", "AllDayEvent", "EveryHour", "EveryMin"), start=8):
+        ws.write(2, idx, lbl)
+
+    # Row 3: EventScreen (cols 14..15)
+    ws.write(3, 1, "EventScreen")
+    ws.write(3, 14, "ScreenNumber")
+    ws.write(3, 15, "WhenScreenIs")
+
+    # Row 4: EventTagCombination (cols 3..24)
+    ws.write(4, 1, "EventTagCombination")
+    ws.write(4, 3, "ConditionNum")
+    ws.write(4, 4, "CombinationType")
+    col = 5
+    for n in range(1, 5):
+        for base in ("TagName", "TagDataType", "AlarmState", "LimitMin", "LimitMax"):
+            ws.write(4, col, f"{base}{n}")
+            col += 1
+
+    # Row 5: _DO NOT MODIFY THIS ROW_ + '*'*256 on cols 3..25
+    ws.write(5, 0, EVENT_DO_NOT_MODIFY)
+    for c in range(3, 26):
+        ws.write(5, c, _STARS_256)
+
+    # Rows 6..16: 11 Action schema rows
+    action_legends: list[tuple[int, str, list[str]]] = [
+        (
+            6,
+            "Alarm",
+            [
+                "Valid",
+                "Text1",
+                "Text2",
+                "Text3",
+                "Text4",
+                "Text5",
+                "Text6",
+                "Text7",
+                "Text8",
+                "Text9",
+                "Log",
+                "Confirmation",
+                "AlarmSave",
+                "AlarmDisplay",
+                "AlarmTextColor",
+                "AlarmBackColor",
+                "AlarmTextBlink",
+                "AlarmBackBlink",
+            ],
+        ),
+        (7, "Tag", ["Valid", "TagName", "TagDataType", "WriteState", "WriteValue", "DataType", "ByteSwap"]),
+        (
+            8,
+            "TagCopy",
+            ["Valid", "SrcTagName", "SrcTagDataType", "DstTagName", "DstTagDataType", "SrcByteSwap", "DstByteSwap"],
+        ),
+        (9, "Sound", ["Valid", "SoundFile", "SoundRepeat"]),
+        (10, "ScreenCapture", ["Valid", "ScreenNumber", "SaveFileName", "CaptureQuality"]),
+        (
+            11,
+            "Mail",
+            ["Valid", "SendAddress"]
+            + [f"Title{i}" for i in range(1, 10)]
+            + [f"Message{i}" for i in range(1, 10)]
+            + ["AttachedFileInfo"],
+        ),
+        (12, "FTP", ["Valid", "SendAddress", "SendFileInfo"]),
+        (13, "Backlight", ["Valid", "Backlight"]),
+        (14, "ScreenChange", ["Valid", "ScreenChange"]),
+        (
+            15,
+            "MessageBox",
+            ["Valid", "Icon"] + [f"Title{i}" for i in range(1, 10)] + [f"Text{i}" for i in range(1, 10)],
+        ),
+        (16, "Math", ["Valid", "TagName", "DataType", "Formula"]),
+    ]
+    for r_idx, act_type, fields in action_legends:
+        ws.write(r_idx, 1, act_type)
+        for offset, fname in enumerate(fields, start=2):
+            ws.write(r_idx, offset, fname)
+
+
+def generate_event_xls(
+    events: list[dict[str, Any]],
+    output_path: str | Path,
+    *,
+    mode: str = "simple",
+) -> dict[str, Any]:
+    """Generate a C-more EA9 v6.8 binary `.XLS` Event Manager Database (`mode='simple'` or `mode='all'`)."""
+    norm_mode = mode.strip().lower()
+    if norm_mode not in ("simple", "all"):
+        raise ValueError(f"mode must be 'simple' or 'all' (got {mode!r}).")
+
+    out = Path(output_path)
+    if out.suffix.lower() != ".xls":
+        out = out.with_suffix(".XLS")
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    headers = EVENT_SIMPLE_HEADERS if norm_mode == "simple" else EVENT_ALL_HEADERS
+    ws = _GridCollector(len(headers))
+
+    if norm_mode == "simple":
+        for c, h in enumerate(EVENT_SIMPLE_HEADERS):
+            ws.write(0, c, h)
+        ws.write(1, 0, EVENT_DO_NOT_MODIFY)
+        for c in range(14, 31):
+            ws.write(1, c, _STARS_256)
+
+        row_cursor = 2
+        for idx, ev in enumerate(events, start=1):
+            ev_no = str(ev.get("event_no", ev.get("EventNo", idx)))
+            ev_name = str(ev.get("event_name", ev.get("EventName", f"Alarm_{idx}")))
+            tag_name = str(ev.get("tag_name", ev.get("TagName", "")))
+            dtype = normalize_event_tag_dtype(ev.get("tag_data_type", ev.get("TagDataType", ev.get("data_type", "D"))))
+            alarm_state = str(ev.get("alarm_state", ev.get("AlarmState", ev.get("state", "ON")))).upper()
+            limit_min = str(ev.get("limit_min", ev.get("LimitMin", "0")))
+            limit_max = str(ev.get("limit_max", ev.get("LimitMax", "0")))
+
+            txt1 = str(
+                ev.get(
+                    "alarm_text",
+                    ev.get("text", ev.get("Text1", ev.get("message_text", ev_name))),
+                )
+            )
+            ws.write(row_cursor, 0, ev_no)
+            ws.write(row_cursor, 1, ev_name)
+            if tag_name:
+                ws.write(row_cursor, 2, tag_name)
+                ws.write(row_cursor, 3, dtype)
+                ws.write(row_cursor, 4, alarm_state)
+                ws.write(row_cursor, 5, limit_min)
+                ws.write(row_cursor, 6, limit_max)
+            if ev.get("week") or ev.get("Week"):
+                ws.write(row_cursor, 7, str(ev.get("week", ev.get("Week", ""))))
+                ws.write(row_cursor, 8, str(ev.get("start_time", ev.get("StartTime", "0:00"))))
+                ws.write(row_cursor, 9, str(ev.get("end_time", ev.get("EndTime", "23:59"))))
+                ws.write(row_cursor, 10, _bool_str(ev.get("all_day_event", ev.get("AllDayEvent")), False))
+                ws.write(row_cursor, 11, str(ev.get("every_hour", ev.get("EveryHour", "0"))))
+                ws.write(row_cursor, 12, str(ev.get("every_min", ev.get("EveryMin", "5"))))
+
+            ws.write(row_cursor, 13, _bool_str(ev.get("valid", ev.get("Valid")), True))
+            ws.write(row_cursor, 14, txt1)
+            for lang_i in range(2, 10):
+                t_val = ev.get(f"text{lang_i}", ev.get(f"Text{lang_i}"))
+                if t_val:
+                    ws.write(row_cursor, 13 + lang_i, str(t_val))
+            ws.write(row_cursor, 23, _bool_str(ev.get("log", ev.get("Log", ev.get("log_enabled"))), True))
+            ws.write(row_cursor, 24, _bool_str(ev.get("confirmation", ev.get("Confirmation")), False))
+            ws.write(row_cursor, 25, _bool_str(ev.get("alarm_save", ev.get("AlarmSave")), False))
+            ws.write(row_cursor, 26, _bool_str(ev.get("alarm_display", ev.get("AlarmDisplay")), True))
+            ws.write(row_cursor, 27, _color_str(ev.get("text_color", ev.get("AlarmTextColor")), 0))
+            ws.write(row_cursor, 28, _color_str(ev.get("back_color", ev.get("AlarmBackColor")), 112))
+            ws.write(row_cursor, 29, _bool_str(ev.get("text_blink", ev.get("AlarmTextBlink")), False))
+            ws.write(row_cursor, 30, _bool_str(ev.get("back_blink", ev.get("AlarmBackBlink")), False))
+            row_cursor += 1
+
+        # 3 blank padding rows + End Of Record sentinel (matches live EA9 v6.81 export!)
+        ws.write(row_cursor + 3, 0, EVENT_EOR_SENTINEL)
+    else:
+        _write_event_all_legend_rows(ws)
+        row_cursor = 17
+        for idx, ev in enumerate(events, start=1):
+            ev_num = int(ev.get("event_no", ev.get("EventNo", idx)))
+            ev_type = str(ev.get("event_type", ev.get("EventType", "EventTag")))
+            ev_name = str(ev.get("event_name", ev.get("EventName", f"Event_{ev_num}")))
+
+            ws.write(row_cursor, 0, f"{ev_num}-00")
+            ws.write(row_cursor, 1, ev_type)
+            ws.write(row_cursor, 2, ev_name)
+
+            if ev_type == "EventScreen":
+                ws.write(row_cursor, 14, str(ev.get("screen_number", ev.get("ScreenNumber", 1))))
+                ws.write(row_cursor, 15, str(ev.get("when_screen_is", ev.get("WhenScreenIs", "Opened"))))
+            elif ev_type == "EventDate":
+                ws.write(
+                    row_cursor,
+                    8,
+                    str(ev.get("week", ev.get("Week", "SUN,MON,TUE,WED,THU,FRI,SAT"))),
+                )
+                ws.write(row_cursor, 9, str(ev.get("start_time", ev.get("StartTime", "0:00    "))))
+                ws.write(row_cursor, 10, str(ev.get("end_time", ev.get("EndTime", "23:59   "))))
+                ws.write(row_cursor, 11, _bool_str(ev.get("all_day_event", ev.get("AllDayEvent")), True))
+                ws.write(row_cursor, 12, str(ev.get("every_hour", ev.get("EveryHour", 0))))
+                ws.write(row_cursor, 13, str(ev.get("every_min", ev.get("EveryMin", 1))))
+            elif ev_type == "EventTagCombination":
+                conds = list(ev.get("conditions", []))
+                ws.write(row_cursor, 3, str(max(2, min(4, len(conds) or 2))))
+                ws.write(row_cursor, 4, str(ev.get("combination_type", ev.get("CombinationType", "AND"))).upper())
+                col = 5
+                for ci in range(min(4, len(conds))):
+                    cd = conds[ci]
+                    ws.write(row_cursor, col, str(cd.get("tag_name", "")))
+                    ws.write(row_cursor, col + 1, normalize_event_tag_dtype(cd.get("tag_data_type", "D")))
+                    ws.write(row_cursor, col + 2, str(cd.get("alarm_state", "ON")).upper())
+                    ws.write(row_cursor, col + 3, str(cd.get("limit_min", "0")))
+                    ws.write(row_cursor, col + 4, str(cd.get("limit_max", "0")))
+                    col += 5
+            else:
+                # Default EventTag
+                ws.write(row_cursor, 3, str(ev.get("tag_name", ev.get("TagName", "SYS BIT ON"))))
+                ws.write(
+                    row_cursor,
+                    4,
+                    normalize_event_tag_dtype(ev.get("tag_data_type", ev.get("TagDataType", ev.get("data_type", "D")))),
+                )
+                ws.write(row_cursor, 5, str(ev.get("alarm_state", ev.get("AlarmState", "ON"))).upper())
+                ws.write(row_cursor, 6, str(ev.get("limit_min", ev.get("LimitMin", "0"))))
+                ws.write(row_cursor, 7, str(ev.get("limit_max", ev.get("LimitMax", "0"))))
+            row_cursor += 1
+
+            actions = list(ev.get("actions") or [])
+            if not actions and (ev.get("alarm_text") or ev.get("text") or ev.get("Text1")):
+                actions = [
+                    {
+                        "action_type": "Alarm",
+                        "text": ev.get("alarm_text", ev.get("text", ev.get("Text1", ev_name))),
+                        "log": ev.get("log", True),
+                        "confirmation": ev.get("confirmation", False),
+                        "text_color": ev.get("text_color", 0),
+                        "back_color": ev.get("back_color", 112),
+                        "text_blink": ev.get("text_blink", False),
+                        "back_blink": ev.get("back_blink", False),
+                    }
+                ]
+
+            for act_idx, act in enumerate(actions, start=1):
+                atype = str(act.get("action_type", act.get("type", "Alarm")))
+                ws.write(row_cursor, 0, f"{ev_num}-{act_idx:02d}")
+                ws.write(row_cursor, 1, atype)
+                ws.write(row_cursor, 2, _bool_str(act.get("valid", True), True))
+
+                if atype == "Alarm":
+                    ws.write(row_cursor, 3, str(act.get("text", act.get("alarm_text", act.get("Text1", ev_name)))))
+                    for li in range(2, 10):
+                        tv = act.get(f"text{li}", act.get(f"Text{li}"))
+                        if tv:
+                            ws.write(row_cursor, 2 + li, str(tv))
+                    ws.write(row_cursor, 12, _bool_str(act.get("log", True), True))
+                    ws.write(row_cursor, 13, _bool_str(act.get("confirmation", False), False))
+                    ws.write(row_cursor, 14, _bool_str(act.get("alarm_save", False), False))
+                    ws.write(row_cursor, 15, _bool_str(act.get("alarm_display", True), True))
+                    ws.write(row_cursor, 16, _color_str(act.get("text_color"), 0))
+                    ws.write(row_cursor, 17, _color_str(act.get("back_color"), 112))
+                    ws.write(row_cursor, 18, _bool_str(act.get("text_blink", False), False))
+                    ws.write(row_cursor, 19, _bool_str(act.get("back_blink", False), False))
+                elif atype == "Tag":
+                    tdt = normalize_event_tag_dtype(act.get("tag_data_type", act.get("data_type", "D")))
+                    ws.write(row_cursor, 3, str(act.get("tag_name", "")))
+                    ws.write(row_cursor, 4, tdt)
+                    ws.write(row_cursor, 5, str(act.get("write_state", "ON")).upper())
+                    ws.write(row_cursor, 6, str(act.get("write_value", act.get("value", "1"))))
+                    ws.write(
+                        row_cursor,
+                        7,
+                        str(act.get("format_type", EVENT_TAG_WRITE_DATA_TYPE.get(tdt, "Discrete"))),
+                    )
+                    ws.write(row_cursor, 8, _bool_str(act.get("byte_swap", False), False))
+                elif atype == "TagCopy":
+                    ws.write(row_cursor, 3, str(act.get("src_tag_name", act.get("source_tag", ""))))
+                    ws.write(row_cursor, 4, normalize_event_tag_dtype(act.get("src_tag_data_type", "U16")))
+                    ws.write(row_cursor, 5, str(act.get("dst_tag_name", act.get("dest_tag", ""))))
+                    ws.write(row_cursor, 6, normalize_event_tag_dtype(act.get("dst_tag_data_type", "U16")))
+                    ws.write(row_cursor, 7, _bool_str(act.get("src_byte_swap", False), False))
+                    ws.write(row_cursor, 8, _bool_str(act.get("dst_byte_swap", False), False))
+                elif atype == "Sound":
+                    ws.write(row_cursor, 3, str(act.get("sound_file", "beep_ADC002.wav<1>")))
+                    ws.write(row_cursor, 4, str(act.get("sound_repeat", act.get("repeat", 1))))
+                elif atype == "ScreenCapture":
+                    ws.write(row_cursor, 3, str(act.get("screen_number", 0)))
+                    ws.write(row_cursor, 4, str(act.get("save_file_name", "capture.jpg")))
+                    ws.write(row_cursor, 5, str(act.get("capture_quality", 60)))
+                elif atype == "ScreenChange":
+                    ws.write(row_cursor, 3, str(act.get("screen_change", act.get("screen_number", 1))))
+                elif atype == "Backlight":
+                    ws.write(row_cursor, 3, str(act.get("backlight", "ON")).upper())
+                elif atype == "MessageBox":
+                    ws.write(row_cursor, 3, str(act.get("icon", "INFORMATION")).upper())
+                    ws.write(row_cursor, 4, str(act.get("title", act.get("title1", "Notice"))))
+                    ws.write(row_cursor, 13, str(act.get("text", act.get("text1", ""))))
+                elif atype == "Mail":
+                    ws.write(row_cursor, 3, str(act.get("send_address", "No.1")))
+                    ws.write(row_cursor, 4, str(act.get("subject", act.get("title1", ""))))
+                    ws.write(row_cursor, 13, str(act.get("message", act.get("message1", ""))))
+                    ws.write(row_cursor, 22, str(act.get("attached_file_info", "")))
+                elif atype == "FTP":
+                    ws.write(row_cursor, 3, str(act.get("send_address", "No.1")))
+                    ws.write(row_cursor, 4, str(act.get("send_file_info", "Log Message of Message Database")))
+                elif atype == "Math":
+                    ws.write(row_cursor, 3, str(act.get("tag_name", "")))
+                    ws.write(row_cursor, 4, normalize_event_tag_dtype(act.get("data_type", "S32")))
+                    ws.write(row_cursor, 5, str(act.get("formula", "")))
+
+                row_cursor += 1
+
+        ws.write(row_cursor + 3, 0, EVENT_EOR_SENTINEL)
+
+    engine = _write_workbook_jet_or_xlwt(
+        sheet_name="EventMgr",
+        columns=[(h, "MEMO") for h in headers],
+        rows=ws.to_data_rows(),
+        output_path=out,
+    )
+    return {
+        "ok": True,
+        "mode": norm_mode,
+        "engine": engine,
+        "event_count": len(events),
+        "output_path": str(out),
+        "size_bytes": out.stat().st_size,
+    }
+
+
+def parse_event_xls(xls_path: str | Path) -> dict[str, Any]:
+    """Parse an EA9 v6.8 Event Manager `.XLS` file (auto-detecting `Simple(Alarm)` vs `All` format)."""
+    p = Path(xls_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Event Manager .XLS file not found: {xls_path}")
+
+    book = xlrd.open_workbook(str(p), logfile=io.StringIO())
+    sheet = book.sheet_by_name("EventMgr") if "EventMgr" in book.sheet_names() else book.sheet_by_index(0)
+    headers = [str(sheet.cell_value(0, c)).strip() for c in range(sheet.ncols)]
+    is_all = len(headers) >= 3 and headers[1] == "EventType"
+
+    events: list[dict[str, Any]] = []
+    if not is_all:
+        for r in range(2, sheet.nrows):
+            ev_no = str(sheet.cell_value(r, 0)).strip()
+            if not ev_no or ev_no.startswith(EVENT_DO_NOT_MODIFY) or ev_no.startswith("End Of Record"):
+                continue
+            row_vals = {
+                headers[c]: str(sheet.cell_value(r, c))
+                for c in range(min(len(headers), sheet.ncols))
+                if str(sheet.cell_value(r, c)) != ""
+            }
+            events.append(
+                {
+                    "event_no": ev_no,
+                    "event_name": row_vals.get("EventName", ""),
+                    "tag_name": row_vals.get("TagName", ""),
+                    "tag_data_type": row_vals.get("TagDataType", ""),
+                    "alarm_state": row_vals.get("AlarmState", ""),
+                    "limit_min": row_vals.get("LimitMin", "0"),
+                    "limit_max": row_vals.get("LimitMax", "0"),
+                    "valid": _as_bool(row_vals.get("Valid", "True"), True),
+                    "alarm_text": row_vals.get("Text1", ""),
+                    "log": _as_bool(row_vals.get("Log", "True"), True),
+                    "confirmation": _as_bool(row_vals.get("Confirmation", "False"), False),
+                    "text_color": int(float(row_vals.get("AlarmTextColor", "0") or 0)),
+                    "back_color": int(float(row_vals.get("AlarmBackColor", "0") or 0)),
+                    "raw": row_vals,
+                }
+            )
+    else:
+        current_ev: dict[str, Any] | None = None
+        for r in range(17, sheet.nrows):
+            c0 = str(sheet.cell_value(r, 0)).strip()
+            if not c0 or c0.startswith(EVENT_DO_NOT_MODIFY) or c0.startswith("End Of Record"):
+                continue
+            c1 = str(sheet.cell_value(r, 1)).strip()
+            if c0.endswith("-00"):
+                if current_ev is not None:
+                    events.append(current_ev)
+                ev_num_str = c0.split("-", 1)[0]
+                current_ev = {
+                    "event_no": int(ev_num_str) if ev_num_str.isdigit() else ev_num_str,
+                    "event_type": c1,
+                    "event_name": str(sheet.cell_value(r, 2)),
+                    "actions": [],
+                }
+                if c1 == "EventTag":
+                    current_ev["tag_name"] = str(sheet.cell_value(r, 3))
+                    current_ev["tag_data_type"] = str(sheet.cell_value(r, 4))
+                    current_ev["alarm_state"] = str(sheet.cell_value(r, 5))
+                    current_ev["limit_min"] = str(sheet.cell_value(r, 6))
+                    current_ev["limit_max"] = str(sheet.cell_value(r, 7))
+                elif c1 == "EventScreen":
+                    current_ev["screen_number"] = str(sheet.cell_value(r, 14))
+                    current_ev["when_screen_is"] = str(sheet.cell_value(r, 15))
+                elif c1 == "EventDate":
+                    current_ev["week"] = str(sheet.cell_value(r, 8))
+                    current_ev["start_time"] = str(sheet.cell_value(r, 9)).strip()
+                    current_ev["end_time"] = str(sheet.cell_value(r, 10)).strip()
+            elif current_ev is not None:
+                fields = [str(sheet.cell_value(r, c)) for c in range(3, sheet.ncols)]
+                act_rec: dict[str, Any] = {
+                    "step": c0,
+                    "action_type": c1,
+                    "valid": _as_bool(sheet.cell_value(r, 2), True),
+                }
+                if c1 == "Alarm":
+                    act_rec["text"] = fields[0] if len(fields) > 0 else ""
+                    act_rec["log"] = _as_bool(fields[9] if len(fields) > 9 else "True", True)
+                    act_rec["confirmation"] = _as_bool(fields[10] if len(fields) > 10 else "False", False)
+                elif c1 == "Tag":
+                    act_rec["tag_name"] = fields[0] if len(fields) > 0 else ""
+                    act_rec["tag_data_type"] = fields[1] if len(fields) > 1 else ""
+                    act_rec["write_state"] = fields[2] if len(fields) > 2 else ""
+                    act_rec["write_value"] = fields[3] if len(fields) > 3 else ""
+                elif c1 == "ScreenChange":
+                    act_rec["screen_change"] = fields[0] if len(fields) > 0 else ""
+                elif c1 == "Sound":
+                    act_rec["sound_file"] = fields[0] if len(fields) > 0 else ""
+                    act_rec["sound_repeat"] = fields[1] if len(fields) > 1 else "1"
+                elif c1 == "MessageBox":
+                    act_rec["icon"] = fields[0] if len(fields) > 0 else ""
+                    act_rec["title"] = fields[1] if len(fields) > 1 else ""
+                    act_rec["text"] = fields[10] if len(fields) > 10 else ""
+                else:
+                    act_rec["fields"] = [f for f in fields if f != ""]
+                current_ev["actions"].append(act_rec)
+        if current_ev is not None:
+            events.append(current_ev)
+
+    return {
+        "ok": True,
+        "mode": "all" if is_all else "simple",
+        "sheet_name": sheet.name,
+        "count": len(events),
+        "events": events,
+    }
+
+
+# =============================================================================
+# 2. Message Database .XLS (`sheet='Message'`, 19 Columns)
+# =============================================================================
+
+MESSAGE_XLS_HEADERS: list[str] = [
+    "MsgID",
+    "TextForeColor",
+    "TextForeBlink",
+    "TextBackColor",
+    "TextBackBlink",
+    "TextSize",
+    "Log",
+    "Sound",
+    "SoundFile",
+    "SoundRepeat",
+    "String1",
+    "String2",
+    "String3",
+    "String4",
+    "String5",
+    "String6",
+    "String7",
+    "String8",
+    "String9",
+]
+
+
+def generate_message_xls(
+    messages: list[dict[str, Any]],
+    output_path: str | Path,
+) -> dict[str, Any]:
+    """Generate a C-more EA9 v6.8 binary `.XLS` Message Database (`sheet='Message'`)."""
+    out = Path(output_path)
+    if out.suffix.lower() != ".xls":
+        out = out.with_suffix(".XLS")
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    ws = _GridCollector(len(MESSAGE_XLS_HEADERS))
+
+    for c, h in enumerate(MESSAGE_XLS_HEADERS):
+        ws.write(0, c, h)
+
+    # Row 1: exact EA9 v6.81 sentinel row (Boolean False on cols 2,4,6,7 + '_DO NOT MODIFY THIS ROW_' + '*'*232 on col 10)
+    for bcol in (2, 4, 6, 7):
+        ws.write(1, bcol, False)
+    ws.write(1, 10, EVENT_DO_NOT_MODIFY + ("*" * (256 - len(EVENT_DO_NOT_MODIFY))))
+    for scol in range(11, 19):
+        ws.write(1, scol, _STARS_256)
+
+    for idx, msg in enumerate(messages, start=1):
+        r = idx + 1
+        msg_id = int(
+            msg.get(
+                "msg_id",
+                msg.get("MsgID", msg.get("message_number", msg.get("number", msg.get("id", idx)))),
+            )
+        )
+        fore_col = int(_color_str(msg.get("text_color", msg.get("TextForeColor")), 0))
+        back_col = int(_color_str(msg.get("back_color", msg.get("TextBackColor")), 15))
+        fore_blink = _as_bool(msg.get("text_blink", msg.get("TextForeBlink")), False)
+        back_blink = _as_bool(msg.get("back_blink", msg.get("TextBackBlink")), False)
+        text_size = int(msg.get("font_size", msg.get("text_size", msg.get("TextSize", 12))))
+        log_flag = _as_bool(msg.get("log", msg.get("Log")), False)
+        snd_flag = _as_bool(msg.get("sound", msg.get("Sound")), False)
+        snd_file = str(msg.get("sound_file", msg.get("SoundFile", "")))
+        snd_rep = int(msg.get("sound_repeat", msg.get("SoundRepeat", 1 if snd_flag else 0)))
+        str1 = str(
+            msg.get(
+                "text",
+                msg.get("message_text", msg.get("String1", msg.get("message", ""))),
+            )
+        )
+
+        ws.write(r, 0, msg_id)
+        ws.write(r, 1, fore_col)
+        ws.write(r, 2, fore_blink)
+        ws.write(r, 3, back_col)
+        ws.write(r, 4, back_blink)
+        ws.write(r, 5, text_size)
+        ws.write(r, 6, log_flag)
+        ws.write(r, 7, snd_flag)
+        ws.write(r, 8, snd_file)
+        if snd_flag or snd_file:
+            ws.write(r, 9, snd_rep)
+        else:
+            ws.write(r, 9, 0)
+        ws.write(r, 10, str1)
+        for li in range(2, 10):
+            s_val = msg.get(f"string{li}", msg.get(f"String{li}", msg.get(f"language{li}", "")))
+            if s_val:
+                ws.write(r, 9 + li, str(s_val))
+
+    msg_col_types = [
+        ("MsgID", "DOUBLE"),
+        ("TextForeColor", "DOUBLE"),
+        ("TextForeBlink", "BIT"),
+        ("TextBackColor", "DOUBLE"),
+        ("TextBackBlink", "BIT"),
+        ("TextSize", "DOUBLE"),
+        ("Log", "BIT"),
+        ("Sound", "BIT"),
+        ("SoundFile", "MEMO"),
+        ("SoundRepeat", "DOUBLE"),
+    ] + [(f"String{i}", "MEMO") for i in range(1, 10)]
+    engine = _write_workbook_jet_or_xlwt(
+        sheet_name="Message",
+        columns=msg_col_types,
+        rows=ws.to_data_rows(),
+        output_path=out,
+    )
+    return {
+        "ok": True,
+        "engine": engine,
+        "count": len(messages),
+        "output_path": str(out),
+        "size_bytes": out.stat().st_size,
+    }
+
+
+def parse_message_xls(xls_path: str | Path) -> dict[str, Any]:
+    """Parse a C-more EA9 v6.8 Message Database `.XLS` file (`sheet='Message'`)."""
+    p = Path(xls_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Message Database .XLS file not found: {xls_path}")
+
+    book = xlrd.open_workbook(str(p), logfile=io.StringIO())
+    sheet = book.sheet_by_name("Message") if "Message" in book.sheet_names() else book.sheet_by_index(0)
+    messages: list[dict[str, Any]] = []
+    for r in range(2, sheet.nrows):
+        raw_id = sheet.cell_value(r, 0)
+        if raw_id == "" or str(raw_id).startswith(EVENT_DO_NOT_MODIFY):
+            continue
+        msg_id = int(float(raw_id))
+        s1 = str(sheet.cell_value(r, 10)) if sheet.ncols > 10 else ""
+        if s1.startswith(EVENT_DO_NOT_MODIFY):
+            continue
+        langs = {
+            f"String{li}": str(sheet.cell_value(r, 9 + li))
+            for li in range(2, 10)
+            if (9 + li) < sheet.ncols and str(sheet.cell_value(r, 9 + li)) != ""
+        }
+        messages.append(
+            {
+                "msg_id": msg_id,
+                "text": s1,
+                "text_color": int(float(sheet.cell_value(r, 1) or 0)),
+                "text_blink": bool(sheet.cell_value(r, 2)),
+                "back_color": int(float(sheet.cell_value(r, 3) or 0)),
+                "back_blink": bool(sheet.cell_value(r, 4)),
+                "font_size": int(float(sheet.cell_value(r, 5) or 12)),
+                "log": bool(sheet.cell_value(r, 6)),
+                "sound": bool(sheet.cell_value(r, 7)),
+                "sound_file": str(sheet.cell_value(r, 8)),
+                "sound_repeat": int(float(sheet.cell_value(r, 9) or 0)),
+                **langs,
+            }
+        )
+    return {"ok": True, "sheet_name": sheet.name, "count": len(messages), "messages": messages}
+
+
+# =============================================================================
+# 3. Address Book (`MailAddrBook` & `FTPAddrBook`) & Language Edit (`Lang`) .XLS
+# =============================================================================
+
+MAIL_ADDR_HEADERS = ["MailAddrID", "Name", "MailAddress", "Language"]
+FTP_ADDR_HEADERS = ["FTPAddrID", "ServerName", "ServerAddress", "Path", "PASV", "Anonymous", "ID", "Password"]
+
+
+def generate_address_book_xls(
+    entries: list[dict[str, Any]],
+    output_path: str | Path,
+    *,
+    book_type: str = "mail",
+) -> dict[str, Any]:
+    """Generate a C-more EA9 Address Book `.XLS` (`book_type='mail'` -> `MailAddrBook` or `'ftp'` -> `FTPAddrBook`)."""
+    btype = book_type.strip().lower()
+    if btype not in ("mail", "ftp"):
+        raise ValueError(f"book_type must be 'mail' or 'ftp' (got {book_type!r}).")
+
+    out = Path(output_path)
+    if out.suffix.lower() != ".xls":
+        out = out.with_suffix(".XLS")
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    if btype == "mail":
+        sheet_nm = "MailAddrBook"
+        cols = [("MailAddrID", "DOUBLE"), ("Name", "MEMO"), ("MailAddress", "MEMO"), ("Language", "DOUBLE")]
+        ws = _GridCollector(len(cols))
+        for idx, item in enumerate(entries, start=1):
+            raw_id = item.get("MailAddrID", item.get("mail_addr_id", item.get("id", idx)))
+            try:
+                mail_id = int(raw_id)
+            except (TypeError, ValueError):
+                mail_id = idx
+            ws.write(idx, 0, mail_id)
+            ws.write(idx, 1, str(item.get("name", item.get("Name", f"Contact{idx}"))))
+            ws.write(idx, 2, str(item.get("mail_address", item.get("email", item.get("address", item.get("MailAddress", ""))))))
+            ws.write(idx, 3, int(item.get("language", item.get("Language", 0))))
+    else:
+        sheet_nm = "FTPAddrBook"
+        cols = [
+            ("FTPAddrID", "DOUBLE"),
+            ("ServerName", "MEMO"),
+            ("ServerAddress", "MEMO"),
+            ("Path", "MEMO"),
+            ("PASV", "BIT"),
+            ("Anonymous", "BIT"),
+            ("ID", "MEMO"),
+            ("Password", "MEMO"),
+        ]
+        ws = _GridCollector(len(cols))
+        for idx, item in enumerate(entries, start=1):
+            raw_ftp_id = item.get("FTPAddrID", item.get("ftp_addr_id"))
+            raw_generic_id = item.get("id")
+            ftp_id = idx
+            inferred_user_from_id: str | None = None
+            if raw_ftp_id is not None:
+                try:
+                    ftp_id = int(raw_ftp_id)
+                except (TypeError, ValueError):
+                    ftp_id = idx
+            elif raw_generic_id is not None:
+                if isinstance(raw_generic_id, (int, float)) or str(raw_generic_id).strip().isdigit():
+                    ftp_id = int(raw_generic_id)
+                else:
+                    inferred_user_from_id = str(raw_generic_id)
+
+            ftp_user = item.get("username", item.get("user", item.get("ID", inferred_user_from_id or "")))
+            ws.write(idx, 0, ftp_id)
+            ws.write(idx, 1, str(item.get("server_name", item.get("name", item.get("ServerName", f"FTPServer{idx}")))))
+            ws.write(
+                idx,
+                2,
+                str(
+                    item.get(
+                        "server_address",
+                        item.get("ip_address", item.get("host", item.get("address", item.get("ServerAddress", "")))),
+                    )
+                ),
+            )
+            ws.write(idx, 3, str(item.get("path", item.get("Path", "/"))))
+            ws.write(idx, 4, _as_bool(item.get("pasv", item.get("PASV", True)), True))
+            ws.write(idx, 5, _as_bool(item.get("anonymous", item.get("Anonymous", False)), False))
+            ws.write(idx, 6, str(ftp_user))
+            ws.write(idx, 7, str(item.get("password", item.get("Password", ""))))
+
+    engine = _write_workbook_jet_or_xlwt(
+        sheet_name=sheet_nm,
+        columns=cols,
+        rows=ws.to_data_rows(),
+        output_path=out,
+    )
+    return {"ok": True, "engine": engine, "book_type": btype, "count": len(entries), "output_path": str(out)}
+
+
+def parse_address_book_xls(xls_path: str | Path) -> dict[str, Any]:
+    """Parse an EA9 MailAddrBook or FTPAddrBook `.XLS` file."""
+    p = Path(xls_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Address Book .XLS file not found: {xls_path}")
+    book = xlrd.open_workbook(str(p), logfile=io.StringIO())
+    sheet = book.sheet_by_index(0)
+    headers = [str(sheet.cell_value(0, c)).strip() for c in range(sheet.ncols)]
+    rows: list[dict[str, Any]] = []
+    for r in range(1, sheet.nrows):
+        if str(sheet.cell_value(r, 0)).strip() == "":
+            continue
+        rec = {headers[c]: sheet.cell_value(r, c) for c in range(min(len(headers), sheet.ncols))}
+        rows.append(rec)
+    return {
+        "ok": True,
+        "sheet_name": sheet.name,
+        "book_type": "ftp" if "FTP" in sheet.name.upper() else "mail",
+        "count": len(rows),
+        "entries": rows,
+    }
+
+
+def parse_language_xls(xls_path: str | Path) -> dict[str, Any]:
+    """Parse an EA9 v6.8 `Language Edit` `.XLS` file (`sheet='Lang'`, 13 cols `Key1..Key3`, `Language1..9`, `Key4`)."""
+    p = Path(xls_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Language Edit .XLS file not found: {xls_path}")
+    book = xlrd.open_workbook(str(p), logfile=io.StringIO())
+    sheet = book.sheet_by_name("Lang") if "Lang" in book.sheet_names() else book.sheet_by_index(0)
+    headers = [str(sheet.cell_value(0, c)).strip() for c in range(sheet.ncols)]
+    records: list[dict[str, Any]] = []
+    for r in range(2, sheet.nrows):
+        k1 = str(sheet.cell_value(r, 0))
+        if k1.startswith(EVENT_DO_NOT_MODIFY):
+            continue
+        rec = {headers[c]: str(sheet.cell_value(r, c)) for c in range(min(len(headers), sheet.ncols))}
+        if any(rec.values()):
+            records.append(rec)
+    return {"ok": True, "sheet_name": sheet.name, "count": len(records), "records": records}
+
+
+def update_language_xls(
+    source_xls_path: str | Path,
+    translations: list[dict[str, Any]],
+    output_xls_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Update `Language1..Language9` rows in an exported EA9 `Language Edit` `.XLS` while preserving `Key1..Key4`."""
+    src = Path(source_xls_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"Source Language Edit .XLS not found: {source_xls_path}")
+    out = Path(output_xls_path) if output_xls_path else src
+
+    book = xlrd.open_workbook(str(src), logfile=io.StringIO())
+    sheet = book.sheet_by_name("Lang") if "Lang" in book.sheet_names() else book.sheet_by_index(0)
+    headers = [str(sheet.cell_value(0, c)).strip() for c in range(sheet.ncols)]
+
+    # Index translation updates by Key4 ('0000000018'), (Key1, Key2, Key3), or Language1 source text
+    by_key4: dict[str, dict[str, Any]] = {}
+    by_tuple: dict[tuple[str, str, str], dict[str, Any]] = {}
+    by_lang1: dict[str, dict[str, Any]] = {}
+    for tr in translations:
+        if tr.get("Key4") or tr.get("key4"):
+            k4 = str(tr.get("Key4") or tr.get("key4")).zfill(10)
+            by_key4[k4] = tr
+        if any(k in tr for k in ("Key1", "key1")):
+            kt = (
+                str(tr.get("Key1", tr.get("key1", ""))),
+                str(tr.get("Key2", tr.get("key2", ""))),
+                str(tr.get("Key3", tr.get("key3", ""))),
+            )
+            by_tuple[kt] = tr
+        if tr.get("match_text") or tr.get("Language1"):
+            mtxt = str(tr.get("match_text") or tr.get("Language1"))
+            by_lang1[mtxt] = tr
+
+    ws = _GridCollector(len(headers))
+    ws.write(1, 0, EVENT_DO_NOT_MODIFY)
+    for c in range(3, min(13, len(headers))):
+        ws.write(1, c, _STARS_256)
+
+    updated_rows = 0
+    inplace_updates: list[dict[str, Any]] = []
+    for r in range(2, sheet.nrows):
+        vals = [str(sheet.cell_value(r, c)) for c in range(len(headers))]
+        k1 = vals[0] if len(vals) > 0 else ""
+        k2 = vals[1] if len(vals) > 1 else ""
+        k3 = vals[2] if len(vals) > 2 else ""
+        l1 = vals[3] if len(vals) > 3 else ""
+        k4 = vals[12] if len(vals) > 12 else ""
+
+        match = by_key4.get(k4) or by_tuple.get((k1, k2, k3)) or by_lang1.get(l1)
+        changed = False
+        col_changes: dict[str, str] = {}
+
+        # Workaround for genuine EA-PGM.exe v6.81.0.0 bug: EA9 pre-populates Language2..Language9 on QR objects
+        # with its 46-char default 'https://www.automationdirect.com/adc/Home/Home', which exceeds EA9's own QR
+        # Version character limit during Language Edit .XLS import ('The maximum number Language2 characters was exceeded').
+        if re.match(r"^QR\d+$", k2, re.IGNORECASE) and k3 in ("Text", "EmbeddedDataArray") and len(l1) <= 42:
+            for lang_idx in range(2, 10):
+                col_idx = 2 + lang_idx
+                if col_idx < len(vals) and vals[col_idx] == "https://www.automationdirect.com/adc/Home/Home" and l1 != vals[col_idx]:
+                    vals[col_idx] = l1
+                    col_changes[f"Language{lang_idx}"] = l1
+
+        if match is not None:
+            for lang_idx in range(1, 10):
+                for cand_key in (f"Language{lang_idx}", f"language{lang_idx}", f"lang{lang_idx}"):
+                    if cand_key in match and match[cand_key] is not None:
+                        col_idx = 2 + lang_idx
+                        if col_idx < len(vals):
+                            new_val = str(match[cand_key])
+                            vals[col_idx] = new_val
+                            col_changes[f"Language{lang_idx}"] = new_val
+                            changed = True
+                        break
+            if changed:
+                updated_rows += 1
+
+        if col_changes and k4:
+            inplace_updates.append({"Key4": k4, "cols": col_changes})
+
+        for c, v in enumerate(vals):
+            if v != "":
+                ws.write(r, c, v)
+
+    # Prefer in-place 32-bit Jet OLEDB UPDATE on a copy of EA9's exported .XLS so 100% of EA9's native
+    # workbook metadata, cell types, and Key1..Key4 records stay untouched.
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32" and Path(_SYSWOW64_POWERSHELL).is_file() and inplace_updates:
+        try:
+            if src.resolve() != out.resolve():
+                shutil.copy2(src, out)
+            ps_inplace = r'''
+param([string]$SpecPath)
+$ErrorActionPreference = 'Stop'
+$spec = ConvertFrom-Json ([System.IO.File]::ReadAllText($SpecPath, [System.Text.Encoding]::UTF8))
+$cs = 'Provider=Microsoft.Jet.OLEDB.4.0;Data Source=' + $spec.xls_path + ';Extended Properties="Excel 8.0;HDR=YES;"'
+$conn = New-Object System.Data.OleDb.OleDbConnection($cs)
+$conn.Open()
+try {
+    foreach ($u in $spec.updates) {
+        $sets = New-Object System.Collections.Generic.List[string]
+        $vals = New-Object System.Collections.Generic.List[string]
+        foreach ($prop in $u.cols.PSObject.Properties) {
+            $sets.Add("[$($prop.Name)] = ?")
+            $vals.Add([string]$prop.Value)
+        }
+        $cmd = $conn.CreateCommand()
+        $cmd.CommandText = "UPDATE [Lang$] SET " + ($sets -join ", ") + " WHERE [Key4] = ?"
+        foreach ($v in $vals) {
+            $p = $cmd.Parameters.Add("?", [System.Data.OleDb.OleDbType]::LongVarWChar)
+            $p.Value = $v
+        }
+        $pk = $cmd.Parameters.Add("?", [System.Data.OleDb.OleDbType]::VarWChar, 255)
+        $pk.Value = [string]$u.Key4
+        [void]$cmd.ExecuteNonQuery()
+    }
+} finally {
+    $conn.Close()
+}
+'''
+            with tempfile.TemporaryDirectory(prefix="cmore_lang_upd_") as td:
+                td_p = Path(td)
+                ps1_p = td_p / "upd_lang.ps1"
+                js_p = td_p / "upd_spec.json"
+                ps1_p.write_text(ps_inplace, encoding="utf-8")
+                js_p.write_text(
+                    json.dumps({"xls_path": str(out), "updates": inplace_updates}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                proc = subprocess.run(
+                    [_SYSWOW64_POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ps1_p), str(js_p)],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                if proc.returncode == 0:
+                    return {
+                        "ok": True,
+                        "engine": "jet_oledb_inplace_biff8",
+                        "updated_rows": updated_rows,
+                        "total_rows": max(0, sheet.nrows - 2),
+                        "output_path": str(out),
+                    }
+        except Exception:
+            pass
+
+    engine = _write_workbook_jet_or_xlwt(
+        sheet_name="Lang",
+        columns=[(h, "MEMO") for h in headers],
+        rows=ws.to_data_rows(),
+        output_path=out,
+    )
+    return {
+        "ok": True,
+        "engine": engine,
+        "updated_rows": updated_rows,
+        "total_rows": max(0, sheet.nrows - 2),
+        "output_path": str(out),
+    }
+
+
+# =============================================================================
+# 4. Unicode Recipe Sheet `.CSV` (UTF-16LE + BOM, Tab-Delimited, `!Tag:Type`)
+#    Verified from live EA9 v6.81 `Contactlist.csv` export:
+#      \xff\xfe\t!MAILCONTACT#1:A\t!MAILCONTACT#2:A\t!MAILCONTACT#3:A\r\n
+#      'Group1\t'operator@mail.com\t'boss@mail.com\t'Manager@mail.com\r\n
+# =============================================================================
+
+_RECIPE_TYPE_MAP: dict[str, str] = {
+    "ASCII_STRING": "A",
+    "STRING": "A",
+    "STR": "A",
+    "A": "A",
+    "AB": "AB",
+    "UNSIGNED_INT_16": "U16",
+    "UNSIGNED_INT_32": "U32",
+    "U16": "U16",
+    "U32": "U32",
+    "U": "U16",
+    "UD": "U32",
+    "SIGNED_INT_16": "S16",
+    "SIGNED_INT_32": "S32",
+    "S16": "S16",
+    "S32": "S32",
+    "S": "S16",
+    "SD": "S32",
+    "BCD_INT_16": "B16",
+    "BCD_INT_32": "B32",
+    "BCD16": "B16",
+    "BCD32": "B32",
+    "B16": "B16",
+    "B32": "B32",
+    "B": "B16",
+    "BD": "B32",
+    "FLOATING_PT_32": "F32",
+    "F32": "F32",
+    "F32E": "F32E",
+    "FLOAT": "F32",
+    "REAL": "F32",
+    "F": "F32",
+    "DISCRETE": "D",
+    "BIT": "D",
+    "BOOL": "D",
+    "D": "D",
+}
+
+
+def generate_recipe_csv(
+    columns: list[dict[str, Any] | str],
+    rows: list[dict[str, Any]],
+    output_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Generate a C-more EA9 v6.8 UTF-16LE tab-delimited Recipe Sheet `.csv` file."""
+    col_specs: list[tuple[str, str]] = []
+    for col in columns:
+        if isinstance(col, str):
+            raw = col.lstrip("!")
+            if ":" in raw:
+                tname, tcode = raw.rsplit(":", 1)
+                col_specs.append((tname.strip(), _RECIPE_TYPE_MAP.get(tcode.strip().upper(), tcode.strip().upper())))
+            else:
+                col_specs.append((raw.strip(), ""))
+        else:
+            tname = str(col.get("tag_name", col.get("name", ""))).lstrip("!").strip()
+            raw_dt = str(col.get("data_type", col.get("type", ""))).strip()
+            tcode = _RECIPE_TYPE_MAP.get(raw_dt.upper().replace(" ", "_"), raw_dt.upper()) if raw_dt else ""
+            col_specs.append((tname, tcode))
+
+    header_cells = [""] + [f"!{tn}:{tc}" if tc else f"!{tn}" for tn, tc in col_specs]
+    lines = ["\t".join(header_cells)]
+
+    for r_idx, row in enumerate(rows, start=1):
+        rname = str(row.get("name", row.get("recipe_name", row.get("row_name", f"Recipe{r_idx}"))))
+        rname_cell = rname if rname.startswith("'") else f"'{rname}"
+        vals = row.get("values")
+        cells = [rname_cell]
+        for c_idx, (tn, tc) in enumerate(col_specs):
+            if isinstance(vals, list):
+                v = vals[c_idx] if c_idx < len(vals) else ""
+            elif isinstance(vals, dict):
+                v = vals.get(tn, "")
+            else:
+                v = row.get(tn, "")
+
+            if v is None or v == "":
+                cells.append("")
+            elif tc == "A" or (isinstance(v, str) and not re.match(r"^-?\d+(\.\d+)?$", v.strip())):
+                sv = str(v)
+                cells.append(sv if sv.startswith("'") else f"'{sv}")
+            else:
+                cells.append(str(v))
+        lines.append("\t".join(cells))
+
+    text = "\r\n".join(lines) + "\r\n"
+    encoded = text.encode("utf-16")  # Includes UTF-16LE BOM \xff\xfe on little-endian Windows!
+    if output_path is not None:
+        out = Path(output_path)
+        if not out.suffix:
+            out = out.with_suffix(".csv")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(encoded)
+    return {
+        "ok": True,
+        "column_count": len(col_specs),
+        "row_count": len(rows),
+        "output_path": str(output_path) if output_path else None,
+        "preview": text,
+    }
+
+
+def parse_recipe_csv(csv_path_or_text: str | Path) -> dict[str, Any]:
+    """Parse a C-more EA9 v6.8 UTF-16 tab-delimited Recipe Sheet `.csv` file."""
+    if isinstance(csv_path_or_text, Path) or (
+        isinstance(csv_path_or_text, str)
+        and "\n" not in csv_path_or_text
+        and Path(csv_path_or_text).is_file()
+    ):
+        raw = Path(csv_path_or_text).read_bytes()
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            text = raw.decode("utf-16")
+        else:
+            text = raw.decode("utf-8-sig", errors="replace")
+    else:
+        text = str(csv_path_or_text)
+
+    lines = [ln for ln in text.splitlines() if ln.strip() != ""]
+    if not lines:
+        return {"ok": True, "columns": [], "rows": [], "row_count": 0}
+
+    delim = "\t" if "\t" in lines[0] else ","
+    reader = list(csv.reader(io.StringIO("\n".join(lines)), delimiter=delim))
+    hdr = reader[0]
+    columns: list[dict[str, str]] = []
+    for cell in hdr[1:]:
+        clean = cell.strip().lstrip("!")
+        if ":" in clean:
+            tn, tc = clean.rsplit(":", 1)
+        else:
+            tn, tc = clean, ""
+        columns.append({"tag_name": tn, "type_code": tc})
+
+    parsed_rows: list[dict[str, Any]] = []
+    for rcells in reader[1:]:
+        if not any(c.strip() for c in rcells):
+            continue
+        rname = rcells[0].strip()
+        if rname.startswith("'"):
+            rname = rname[1:]
+        values: dict[str, Any] = {}
+        for idx, col_meta in enumerate(columns, start=1):
+            raw_v = rcells[idx].strip() if idx < len(rcells) else ""
+            if raw_v.startswith("'"):
+                values[col_meta["tag_name"]] = raw_v[1:]
+            elif re.match(r"^-?\d+$", raw_v):
+                values[col_meta["tag_name"]] = int(raw_v)
+            elif re.match(r"^-?\d+\.\d+$", raw_v):
+                values[col_meta["tag_name"]] = float(raw_v)
+            else:
+                values[col_meta["tag_name"]] = raw_v
+        parsed_rows.append({"name": rname, "values": values})
+
+    return {
+        "ok": True,
+        "columns": columns,
+        "row_count": len(parsed_rows),
+        "rows": parsed_rows,
+    }
+
+
+# =============================================================================
+# 5. Expanded PLC Tag CSV Bridges (CLICK, Productivity Series, Generic Modbus)
+# =============================================================================
+
+_CLICK_PREFIX_TO_CMORE: dict[str, tuple[str, int]] = {
+    "X": ("Discrete", 1),
+    "Y": ("Discrete", 1),
+    "C": ("Discrete", 1),
+    "T": ("Discrete", 1),
+    "CT": ("Discrete", 1),
+    "SC": ("Discrete", 1),
+    "DS": ("Signed_int_16", 1),
+    "DD": ("Signed_int_32", 1),
+    "DH": ("Unsigned_int_16", 1),
+    "DF": ("Floating_PT_32", 1),
+    "XD": ("Unsigned_int_16", 1),
+    "YD": ("Unsigned_int_16", 1),
+    "TD": ("Signed_int_16", 1),
+    "CTD": ("Signed_int_32", 1),
+    "SD": ("Signed_int_16", 1),
+    "TXT": ("ASCII_String", 16),
+}
+
+_CLICK_ADDR_RE = re.compile(r"^(CTD|TXT|CT|SC|DS|DD|DH|DF|XD|YD|TD|SD|X|Y|C|T)(\d+)$", re.IGNORECASE)
+
+
+def _infer_plc_tag_type(raw_type: str, address: str) -> tuple[str, int]:
+    rt = (raw_type or "").strip().upper()
+    addr_up = (address or "").strip().upper()
+
+    # Productivity Series shorthand data types & System ID prefixes (BO, F32, S32, U32, S16, U16, STR, BCD16, BCD32)
+    if rt in ("BO", "BOOLEAN") or addr_up.startswith(("C-", "DI-", "DO-", "MST-", "SBR-")):
+        if rt in ("", "BO", "BOOLEAN", "BOOL", "BIT", "DISCRETE"):
+            return ("Discrete", 1)
+    if rt in ("F32", "FLOAT32", "REAL32") or addr_up.startswith(("F-", "F32-")):
+        return ("Floating_PT_32", 1)
+    if rt in ("STR", "STRG") or addr_up.startswith(("STR-", "S-")):
+        if rt in ("STR", "STRG") or addr_up.startswith("STR-"):
+            return ("ASCII_String", 32)
+    if rt in ("U32", "UI32", "UDINT", "DWORD") or addr_up.startswith(("UI32-", "U32-")):
+        return ("Unsigned_int_32", 1)
+    if rt in ("S32", "SI32", "I32") or addr_up.startswith(("SI32-", "S32-")):
+        return ("Signed_int_32", 1)
+    if rt in ("U16", "UI16", "U8", "UI8", "USINT", "BYTE") or addr_up.startswith(("UI16-", "U16-", "UI8-")):
+        return ("Unsigned_int_16", 1)
+    if rt in ("S16", "SI16", "I16", "S8", "SI8", "SINT") or addr_up.startswith(("SI16-", "S16-")):
+        return ("Signed_int_16", 1)
+
+    if rt:
+        if any(k in rt for k in ("FLOAT", "REAL", "FP", "32-BIT FLOAT")):
+            return ("Floating_PT_32", 1)
+        if any(k in rt for k in ("STRING", "ASCII", "TEXT", "CHAR")):
+            return ("ASCII_String", 32)
+        if any(k in rt for k in ("BOOL", "BIT", "DISCRETE", "COIL", "CONTACT")):
+            return ("Discrete", 1)
+        if "BCD" in rt and "32" in rt:
+            return ("BCD_int_32", 1)
+        if "BCD" in rt:
+            return ("BCD_int_16", 1)
+        if ("UNSIGNED" in rt or rt.startswith("U")) and "32" in rt:
+            return ("Unsigned_int_32", 1)
+        if "32" in rt or "DINT" in rt or "LONG" in rt or "INT32" in rt:
+            return ("Signed_int_32", 1)
+        if "UNSIGNED" in rt or "UINT" in rt or "WORD" in rt or "HEX" in rt:
+            return ("Unsigned_int_16", 1)
+        if "INT" in rt or "16" in rt:
+            return ("Signed_int_16", 1)
+
+    m_click = _CLICK_ADDR_RE.match(address.strip())
+    if m_click:
+        return _CLICK_PREFIX_TO_CMORE.get(m_click.group(1).upper(), ("Signed_int_16", 1))
+
+    addr_digits = re.sub(r"\D", "", address)
+    if addr_digits:
+        if address.strip().startswith(("0", "1")):
+            return ("Discrete", 1)
+        return ("Unsigned_int_16", 1)
+    return ("Signed_int_16", 1)
+
+
+def convert_plc_tags_to_cmore(
+    plc_csv_text_or_path: str | Path,
+    *,
+    plc_family: str = "auto",
+    device_name: str = "DEV001",
+    protocol_id: int | None = None,
+    include_unnamed: bool = False,
+    output_csv_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Convert CLICK, Productivity Series, or Modbus Tag CSV exports into a C-more EA9 v6.8 Tag CSV."""
+    if isinstance(plc_csv_text_or_path, Path) or (
+        isinstance(plc_csv_text_or_path, str)
+        and "\n" not in plc_csv_text_or_path
+        and Path(plc_csv_text_or_path).is_file()
+    ):
+        text = Path(plc_csv_text_or_path).read_text(encoding="utf-8-sig", errors="replace")
+    else:
+        text = str(plc_csv_text_or_path)
+
+    fam = plc_family.strip().lower()
+    if fam not in ("auto", "click", "productivity", "modbus"):
+        raise ValueError(f"plc_family must be 'auto', 'click', 'productivity', or 'modbus' (got {plc_family!r}).")
+
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith(("//", "#"))]
+    if not lines:
+        return {"ok": True, "converted_count": 0, "tags": []}
+
+    reader = list(csv.reader(io.StringIO("\n".join(lines))))
+    header = [h.strip() for h in reader[0]]
+    h_low = [h.lower() for h in header]
+
+    if fam == "auto":
+        joined = " ".join(h_low)
+        if "tag id" in joined or "system id" in joined or any("p1" in x or "p2" in x or "p3" in x for x in h_low):
+            fam = "productivity"
+        elif any(_CLICK_ADDR_RE.match(r[0].strip()) for r in reader[1:6] if r):
+            fam = "click"
+        elif "modbus" in joined:
+            fam = "modbus"
+        else:
+            fam = "click"
+
+    eff_proto = protocol_id
+    if eff_proto is None:
+        eff_proto = {"click": 211, "productivity": 212, "modbus": 211}[fam]
+
+    def _find_col(*candidates: str) -> int | None:
+        for cand in candidates:
+            for idx_c, hv in enumerate(h_low):
+                if cand == hv or cand in hv:
+                    return idx_c
+        return None
+
+    addr_col = _find_col("address", "modbus address", "element", "memory", "system id", "tag id")
+    name_col = _find_col("nickname", "tag name", "tagname", "name", "symbol")
+    type_col = _find_col("data type", "datatype", "type")
+
+    has_header = any(x is not None for x in (addr_col, name_col, type_col))
+    data_rows = reader[1:] if has_header else reader
+    if addr_col is None:
+        addr_col = 0
+    if name_col is None:
+        name_col = 1 if len(header) > 1 else 0
+
+    tags: list[CmoreTagRecord] = []
+    used_names: set[str] = set()
+    skipped = 0
+
+    for row in data_rows:
+        if not row or not any(c.strip() for c in row):
+            continue
+        raw_addr = row[addr_col].strip() if addr_col < len(row) else ""
+        raw_name = row[name_col].strip() if name_col < len(row) else ""
+        raw_dt = row[type_col].strip() if (type_col is not None and type_col < len(row)) else ""
+
+        if fam == "productivity" and not raw_addr and raw_name:
+            raw_addr = raw_name
+        if not raw_addr:
+            skipped += 1
+            continue
+        if not raw_name and not include_unnamed:
+            skipped += 1
+            continue
+
+        tag_name = raw_name or raw_addr
+        base = tag_name
+        sfx = 1
+        while tag_name.lower() in used_names:
+            sfx += 1
+            tag_name = f"{base}_{sfx}"
+        used_names.add(tag_name.lower())
+
+        dtype, dcount = _infer_plc_tag_type(raw_dt, raw_addr)
+        tags.append(
+            CmoreTagRecord(
+                protocol_id=int(eff_proto),
+                device_name=device_name,
+                tag_name=tag_name,
+                data_type=dtype,
+                data_count=dcount,
+                retentive=0,
+                address=raw_addr,
+                array_start=0,
+                array_end=0,
+            )
+        )
+
+    val = validate_tags(tags)
+    csv_text = generate_tag_csv(tags, output_path=output_csv_path)
+    return {
+        "ok": val.valid,
+        "plc_family": fam,
+        "protocol_id": int(eff_proto),
+        "device_name": device_name,
+        "converted_count": len(tags),
+        "skipped_count": skipped,
+        "output_csv_path": str(output_csv_path) if output_csv_path else None,
+        "validation": val.to_dict(),
+        "tags": [t.to_dict() for t in tags],
+        "csv_preview": "\n".join(csv_text.splitlines()[:15]),
+    }

@@ -21,6 +21,19 @@ from .cmore_csv import (
     parse_tag_csv,
     validate_tags,
 )
+from .cmore_xls_recipe import (
+    convert_plc_tags_to_cmore,
+    generate_address_book_xls,
+    generate_event_xls,
+    generate_message_xls,
+    generate_recipe_csv,
+    parse_address_book_xls,
+    parse_event_xls,
+    parse_language_xls,
+    parse_message_xls,
+    parse_recipe_csv,
+    update_language_xls,
+)
 from .config import ServerConfig, discover_cmore_installation, list_cmore_projects
 from .knowledge import (
     CMORE_DATA_TYPES,
@@ -44,22 +57,24 @@ logging.basicConfig(
 logger = logging.getLogger("cmore_ea9_programmer_mcp")
 
 SERVER_INSTRUCTIONS = """
-You are connected to the C-more Programming Software Ver 6.8 (EA9 Series Panels) MCP Server on Windows 11.
+You are connected to the C-more Programming Software Ver 6.8 (EA9 Series Panels) MCP Server V2.1 on Windows 11.
 
-Core Workflows & Architecture (Verified on C-more_EA9_V6 / EA-PGM.exe Ver 6.81.0.0):
-1. INSPECT FIRST: Call `cmore_discover_environment` and `cmore_get_state` to confirm EA-PGM.exe (Ver 6.8x), EA-Run.exe Simulator, EA9-Recovery.exe, `.eap9` project paths, VirtualStore paths, and UIPI elevation compatibility.
-2. HYBRID CSV-FIRST + DIRECT WIN32/WINFORMS WORKFLOW:
-   - Prefer generating and validating Tag Name Database CSVs (`cmore_generate_tag_csv`, `cmore_validate_tags`) and Message/Event CSVs (`cmore_generate_message_csv`, `cmore_generate_event_csv`) offline before importing into C-more EA9.
-   - PLC-TO-HMI TAG BRIDGE: Use `cmore_convert_domore_tags` to convert Do-more Designer Element Documentation CSVs directly into C-more EA9 v6.8 Tag Name Database CSVs using Protocol 2510 (Do-more Ethernet), 2511 (Do-more Symbolic Ethernet), 2500 (Do-more Serial), 212 (Productivity Ethernet), or 211 (Modbus TCP).
-   - C-more EA9 v6.8 exact 9-column Tag CSV header:
-     `"ProtocolID","DeviceName","TagName","DataType","DataCount","Retentive","Address","ArrayStart","ArrayEnd"`
-3. SCREEN LAYOUT & DIRECT OBJECT AUTOMATION:
-   - Use `cmore_plan_screen_layout` to compute non-overlapping, grid-aligned coordinates for any EA9 panel resolution (320x240 .. 1280x720, Landscape or Portrait).
-   - Use `cmore_place_objects_batch` for fast, deterministic HMI screen construction: posts direct Win32 object creation `WM_COMMAND`s (`50001..50255`), configures EA9's `.NET WinForms` property dialogs (128-swatch colors, multiline text, Font Bold/Size, Leading Zeros, dual-tag Dynamic Text, Simulate=OFF), and applies 1-pixel `Left`, `Top`, `Width`, `Height` via EA9's docked `Property List` DataGridView.
-   - Use `cmore_screenshot` to visually inspect screens and dialogs unoccluded on 4K 250% HiDPI displays.
-4. SIMULATION & LIVE PANEL SAFETY:
-   - Always test `.eap9` projects in C-more EA9 Project Simulator (`cmore_launch_simulator` -> `EA-Run.exe`, `WM_COMMAND 40325`) before touching a physical EA9 panel.
-   - Live panel operations (`cmore_transfer_to_panel`, `cmore_read_from_panel`, `cmore_panel_command`) require `confirm_live_panel=True` after verifying operator and machine safety.
+Core Workflows & Architecture (Verified on C-more_EA9_V6 / EA-PGM.exe Ver 6.81.0.0 & EA-Run.exe):
+1. INSPECT & CREATE PROJECTS ATOMICALLY:
+   - Call `cmore_discover_environment` and `cmore_get_state` first.
+   - Use `cmore_create_project` to create a brand-new `.eap9` project from scratch (panel model, orientation, PLC protocol, and PLC IP/port), `cmore_configure_panel_manager` for DEV001/panel settings, and `cmore_configure_panel_network` for Ethernet IP/Web/FTP/SMTP/Remote Access.
+2. HYBRID CSV + BIFF8 `.XLS` + UTF-16 RECIPE WORKFLOW:
+   - Tag Name Database uses 9-column CSV (`cmore_generate_tag_csv`, `cmore_validate_tags`, `cmore_import_tag_database`, `cmore_export_tag_database`).
+   - Event Manager, Message Database, Address Book, and Language Edit in EA9 v6.8 require binary BIFF8 `.XLS` workbooks! Use `cmore_generate_event_xls` + `cmore_import_event_manager` (`simple` or `all` multi-action), `cmore_generate_message_xls` + `cmore_import_message_database`, `cmore_generate_address_book_xls` + `cmore_import_address_book`, and `cmore_export_language_edit` + `cmore_update_language_xls` + `cmore_import_language_edit`.
+   - Recipe Sheets use UTF-16LE tab-delimited `!Tag:Type` `.csv` files (`cmore_generate_recipe_csv`, `cmore_import_recipe_sheet`, `cmore_export_recipe_sheet`).
+   - PLC-TO-HMI BRIDGES: Use `cmore_convert_domore_tags` (supports Do-more Ethernet 2510 AND Symbolic 2511 Heap/Struct tags like `myTimer.ACC`, `OvenPID.SP`) or `cmore_convert_plc_tags` (CLICK, Productivity Series, Modbus).
+3. SCREEN INVENTORY, MULTI-TAB COMPLEX OBJECTS & EXISTING-OBJECT CRUD:
+   - Use `cmore_list_screens`, `cmore_manage_screen` (`new`/`duplicate`/`delete`/`copy`/`paste`), `cmore_list_screen_objects`, and `cmore_modify_screen_object` (select by name -> resize/move 1px, edit properties, delete, lock/unlock, hide/show, reorder).
+   - `cmore_place_objects_batch` supports all 53 EA9 HMI objects including multi-tab complex configurations: `Multi-State Text Indicator` (`states` on `Message` tab), `Line Trend Graph` (`pens` on `Pen` tab), `Call Recipe` (`recipe_sheet`), `Popup Window Frame` (`popup_screen`, `title_text`), `QR` (`qr_text`, `error_level`), universal `Option`-tab `visibility_tag`, and `Password`-tab `password_groups`.
+4. INTERACTIVE `EA-Run.exe` SIMULATOR, DIAGNOSTICS & LIVE PANEL SAFETY:
+   - Launch `EA-Run.exe` with `cmore_launch_simulator`, then inspect/drive tags, screens, and touch taps interactively via `cmore_simulator_control` (`status`, `get_tags`, `set_tag`, `switch_screen`, `tap`, `stop`).
+   - Check memory/tag health with `cmore_get_project_diagnostics`, `cmore_inspect_data_logging`, and `cmore_export_screen_images`.
+   - Live physical panel actions (`cmore_transfer_to_panel`, `cmore_read_from_panel`, `cmore_panel_command`) require `confirm_live_panel=True`.
 """.strip()
 
 
@@ -547,6 +562,369 @@ def create_server(
         """Capture an unoccluded PNG screenshot of EA-PGM.exe ('main'), active modal ('dialog'), 'simulator', or 'screen'."""
         png = controller.screenshot(target=target, output_path=output_path)
         return Image(data=png, format="png")
+
+    # =========================================================================
+    # GROUP E (V2.0): Offline BIFF8 .XLS, UTF-16 Recipe & PLC Tag Bridge Tools
+    # =========================================================================
+
+    @mcp.tool()
+    def cmore_convert_plc_tags(
+        plc_csv_text_or_path: str,
+        plc_family: str = "auto",
+        device_name: str = "DEV001",
+        protocol_id: int | None = None,
+        include_unnamed: bool = False,
+        output_csv_path: str | None = None,
+    ) -> dict[str, Any]:
+        """PLC-to-HMI Bridge: Convert CLICK, Productivity Series, or Modbus Tag CSV exports into a C-more EA9 v6.8 Tag CSV."""
+        if output_csv_path:
+            safety.check_write_allowed("cmore_convert_plc_tags", target=output_csv_path, is_live_panel_action=False)
+            safety.backup_file(output_csv_path, reason="pre_plc_tag_bridge")
+        return convert_plc_tags_to_cmore(
+            plc_csv_text_or_path,
+            plc_family=plc_family,
+            device_name=device_name,
+            protocol_id=protocol_id,
+            include_unnamed=include_unnamed,
+            output_csv_path=output_csv_path,
+        )
+
+    @mcp.tool()
+    def cmore_generate_event_xls(
+        events: list[dict[str, Any]],
+        output_path: str,
+        mode: str = "simple",
+    ) -> dict[str, Any]:
+        """Generate a native C-more EA9 v6.8 BIFF8 `.XLS` Event Manager Database (`mode='simple'` alarm rows or `mode='all'` multi-action events)."""
+        safety.check_write_allowed("cmore_generate_event_xls", target=output_path, is_live_panel_action=False)
+        safety.backup_file(output_path, reason="pre_event_xls")
+        return generate_event_xls(events, output_path=output_path, mode=mode)
+
+    @mcp.tool()
+    def cmore_parse_event_xls(xls_path: str) -> dict[str, Any]:
+        """Parse a C-more EA9 v6.8 Event Manager `.XLS` file (auto-detecting `Simple(Alarm)` vs `All` multi-action format)."""
+        return parse_event_xls(xls_path)
+
+    @mcp.tool()
+    def cmore_generate_message_xls(
+        messages: list[dict[str, Any]],
+        output_path: str,
+    ) -> dict[str, Any]:
+        """Generate a native C-more EA9 v6.8 BIFF8 `.XLS` Message Database (`sheet='Message'`, 19 columns, Languages 1..9)."""
+        safety.check_write_allowed("cmore_generate_message_xls", target=output_path, is_live_panel_action=False)
+        safety.backup_file(output_path, reason="pre_message_xls")
+        return generate_message_xls(messages, output_path=output_path)
+
+    @mcp.tool()
+    def cmore_parse_message_xls(xls_path: str) -> dict[str, Any]:
+        """Parse a C-more EA9 v6.8 Message Database `.XLS` file (`sheet='Message'`)."""
+        return parse_message_xls(xls_path)
+
+    @mcp.tool()
+    def cmore_generate_address_book_xls(
+        entries: list[dict[str, Any]],
+        output_path: str,
+        book_type: str = "mail",
+    ) -> dict[str, Any]:
+        """Generate a C-more EA9 Address Book `.XLS` (`book_type='mail'` -> `MailAddrBook` or `'ftp'` -> `FTPAddrBook`)."""
+        safety.check_write_allowed("cmore_generate_address_book_xls", target=output_path, is_live_panel_action=False)
+        safety.backup_file(output_path, reason="pre_addr_xls")
+        return generate_address_book_xls(entries, output_path=output_path, book_type=book_type)
+
+    @mcp.tool()
+    def cmore_parse_address_book_xls(xls_path: str) -> dict[str, Any]:
+        """Parse a C-more EA9 MailAddrBook or FTPAddrBook `.XLS` file."""
+        return parse_address_book_xls(xls_path)
+
+    @mcp.tool()
+    def cmore_parse_language_xls(xls_path: str) -> dict[str, Any]:
+        """Parse an exported C-more EA9 `Language Edit` `.XLS` file (`sheet='Lang'`, `Key1..Key4`, `Language1..Language9`)."""
+        return parse_language_xls(xls_path)
+
+    @mcp.tool()
+    def cmore_update_language_xls(
+        source_xls_path: str,
+        translations: list[dict[str, Any]],
+        output_xls_path: str | None = None,
+    ) -> dict[str, Any]:
+        """Update `Language1..Language9` translations in an exported EA9 `Language Edit` `.XLS` while preserving `Key1..Key4`."""
+        target = output_xls_path or source_xls_path
+        safety.check_write_allowed("cmore_update_language_xls", target=target, is_live_panel_action=False)
+        safety.backup_file(target, reason="pre_lang_xls")
+        return update_language_xls(source_xls_path, translations=translations, output_xls_path=output_xls_path)
+
+    @mcp.tool()
+    def cmore_generate_recipe_csv(
+        columns: list[dict[str, Any] | str],
+        rows: list[dict[str, Any]],
+        output_path: str | None = None,
+    ) -> dict[str, Any]:
+        """Generate a native C-more EA9 v6.8 UTF-16LE tab-delimited Recipe Sheet `.csv` (`!Tag:Type` headers + `'String` rows)."""
+        if output_path:
+            safety.check_write_allowed("cmore_generate_recipe_csv", target=output_path, is_live_panel_action=False)
+            safety.backup_file(output_path, reason="pre_recipe_csv")
+        return generate_recipe_csv(columns=columns, rows=rows, output_path=output_path)
+
+    @mcp.tool()
+    def cmore_parse_recipe_csv(csv_path_or_text: str) -> dict[str, Any]:
+        """Parse a C-more EA9 v6.8 UTF-16 tab-delimited Recipe Sheet `.csv` into structured columns and rows."""
+        return parse_recipe_csv(csv_path_or_text)
+
+    # =========================================================================
+    # GROUP F (V2.0): Live Project/Panel Setup, DB XLS/Recipe Sync, Screen/Object CRUD & Simulator Control
+    # =========================================================================
+
+    @mcp.tool()
+    def cmore_create_project(
+        project_name: str,
+        save_dir: str,
+        panel_model: str = "EA9-T10CL",
+        orientation: str = "Landscape (Default)",
+        plc_protocol: str = "Do-more Ethernet (Built-in memory only)",
+        plc_ip: str | None = None,
+        plc_port: int | None = None,
+    ) -> dict[str, Any]:
+        """Atomically create and save a brand-new `.eap9` project via Start a Project (40290) + optional Panel Manager PLC IP/port setup."""
+        return controller.create_project(
+            project_name=project_name,
+            save_dir=save_dir,
+            panel_model=panel_model,
+            orientation=orientation,
+            plc_protocol=plc_protocol,
+            plc_ip=plc_ip,
+            plc_port=plc_port,
+        )
+
+    @mcp.tool()
+    def cmore_configure_panel_manager(
+        panel_model: str | None = None,
+        start_screen: int | None = None,
+        screen_saver_minutes: int | None = None,
+        default_language: int | None = None,
+        device_name: str = "DEV001",
+        plc_protocol: str | None = None,
+        plc_ip: str | None = None,
+        plc_port: int | None = None,
+        poll_time_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Automate Setup -> Panel Manager (40404) for EA9 panel model/startup/screensaver/language and DEV001 PLC protocol/IP/port."""
+        return controller.configure_panel_manager(
+            panel_model=panel_model,
+            start_screen=start_screen,
+            screen_saver_minutes=screen_saver_minutes,
+            default_language=default_language,
+            device_name=device_name,
+            plc_protocol=plc_protocol,
+            plc_ip=plc_ip,
+            plc_port=plc_port,
+            poll_time_ms=poll_time_ms,
+        )
+
+    @mcp.tool()
+    def cmore_configure_panel_network(
+        panel_name: str | None = None,
+        use_dhcp: bool | None = None,
+        ip_address: str | None = None,
+        subnet_mask: str | None = None,
+        gateway: str | None = None,
+        dns_preferred: str | None = None,
+        web_server_enabled: bool | None = None,
+        web_port: int | None = None,
+        web_https: bool | None = None,
+        ftp_enabled: bool | None = None,
+        ftp_port: int | None = None,
+        smtp_server: str | None = None,
+        smtp_port: int | None = None,
+        email_from: str | None = None,
+        remote_access_enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """Automate Setup -> Panel Network (40409) across Panel Name, Ethernet IP/DHCP, Web Server, FTP, Email SMTP, and Remote Access."""
+        return controller.configure_panel_network(
+            panel_name=panel_name,
+            use_dhcp=use_dhcp,
+            ip_address=ip_address,
+            subnet_mask=subnet_mask,
+            gateway=gateway,
+            dns_preferred=dns_preferred,
+            web_server_enabled=web_server_enabled,
+            web_port=web_port,
+            web_https=web_https,
+            ftp_enabled=ftp_enabled,
+            ftp_port=ftp_port,
+            smtp_server=smtp_server,
+            smtp_port=smtp_port,
+            email_from=email_from,
+            remote_access_enabled=remote_access_enabled,
+        )
+
+    @mcp.tool()
+    def cmore_export_event_manager(output_xls_path: str, mode: str = "simple") -> dict[str, Any]:
+        """Export Event Manager Database from live EA-PGM.exe to `.XLS` (`mode='simple'` or `mode='all'`) and parse events."""
+        return controller.export_event_manager(output_xls_path=output_xls_path, mode=mode)
+
+    @mcp.tool()
+    def cmore_import_event_manager(
+        xls_path: str,
+        mode: str = "simple",
+        overwrite: bool = True,
+    ) -> dict[str, Any]:
+        """Import a binary `.XLS` Event Manager Database (`mode='simple'` or `mode='all'`) into the active EA9 project (40442)."""
+        return controller.import_event_manager(xls_path=xls_path, mode=mode, overwrite=overwrite)
+
+    @mcp.tool()
+    def cmore_export_message_database(output_xls_path: str) -> dict[str, Any]:
+        """Export Message Database from live EA-PGM.exe to `.XLS` (`sheet='Message'`) and return parsed messages."""
+        return controller.export_message_database(output_xls_path=output_xls_path)
+
+    @mcp.tool()
+    def cmore_import_message_database(
+        xls_path: str,
+        contain_header_row: bool = True,
+        overwrite: bool = True,
+    ) -> dict[str, Any]:
+        """Import a binary `.XLS` Message Database into the active EA9 project (40298)."""
+        return controller.import_message_database(
+            xls_path=xls_path,
+            contain_header_row=contain_header_row,
+            overwrite=overwrite,
+        )
+
+    @mcp.tool()
+    def cmore_export_recipe_sheet(sheet_name: str, output_csv_path: str) -> dict[str, Any]:
+        """Export a named Recipe Sheet from EA9's Recipe Database (40401) to a UTF-16 `.csv` file."""
+        return controller.export_recipe_sheet(sheet_name=sheet_name, output_csv_path=output_csv_path)
+
+    @mcp.tool()
+    def cmore_import_recipe_sheet(csv_path: str, sheet_name: str | None = None) -> dict[str, Any]:
+        """Import a UTF-16 Recipe Sheet `.csv` into EA9's Recipe Database (40401 -> Import)."""
+        return controller.import_recipe_sheet(csv_path=csv_path, sheet_name=sheet_name)
+
+    @mcp.tool()
+    def cmore_export_address_book(output_xls_path: str) -> dict[str, Any]:
+        """Export E-mail (`(Mail)<stem>.XLS`) and FTP (`(FTP)<stem>.XLS`) Address Books from live EA-PGM.exe (40374)."""
+        return controller.export_address_book(output_xls_path=output_xls_path)
+
+    @mcp.tool()
+    def cmore_import_address_book(xls_path: str, contain_header_row: bool = True) -> dict[str, Any]:
+        """Import a MailAddrBook or FTPAddrBook `.XLS` into the active EA9 project (40367)."""
+        return controller.import_address_book(xls_path=xls_path, contain_header_row=contain_header_row)
+
+    @mcp.tool()
+    def cmore_export_language_edit(output_xls_path: str) -> dict[str, Any]:
+        """Export Multi-Language `Language Edit` `.XLS` (`sheet='Lang'`, `Language1..Language9`) from live EA-PGM.exe (40376)."""
+        return controller.export_language_edit(output_xls_path=output_xls_path)
+
+    @mcp.tool()
+    def cmore_import_language_edit(xls_path: str, contain_header_row: bool = True) -> dict[str, Any]:
+        """Import an updated `Language Edit` `.XLS` (`sheet='Lang'`) into the active EA9 project (40369). Note: EA9 v6.81 enforces <=50 chars on QR Text rows during Language Edit import."""
+        return controller.import_language_edit(xls_path=xls_path, contain_header_row=contain_header_row)
+
+    @mcp.tool()
+    def cmore_list_screens() -> dict[str, Any]:
+        """List all HMI screens in the active EA9 project (`screen_number`, `name`) from Navigation `SysListView32`."""
+        return controller.list_screens()
+
+    @mcp.tool()
+    def cmore_manage_screen(
+        action: str,
+        screen_number: int | None = None,
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        """Atomically create (`new`), `duplicate`, `delete`, `copy`, or `paste` an HMI screen."""
+        return controller.manage_screen(action=action, screen_number=screen_number, name=name)
+
+    @mcp.tool()
+    def cmore_list_screen_objects(screen_number: int | None = None) -> dict[str, Any]:
+        """List all existing HMI objects (`name`, `object_type`, `selected`) on a screen via EA9's docked `Property List`."""
+        return controller.list_screen_objects(screen_number=screen_number)
+
+    @mcp.tool()
+    def cmore_modify_screen_object(
+        object_name: str,
+        screen_number: int | None = None,
+        action: str = "select",
+        x: int | None = None,
+        y: int | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        properties: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Select an existing object by name (`PushButton1`, etc.) and `resize`/`move` (1px), `edit` properties, `delete`, `duplicate`, `lock`/`unlock`, `hide`/`show`, or reorder (`bring_to_front`/`send_to_back`)."""
+        return controller.modify_screen_object(
+            object_name=object_name,
+            screen_number=screen_number,
+            action=action,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            properties=properties,
+        )
+
+    @mcp.tool()
+    def cmore_export_screen_images(
+        output_dir: str,
+        folder_name: str = "ScreenImages",
+        all_screens: bool = True,
+        with_object_names: bool = False,
+    ) -> dict[str, Any]:
+        """Batch export screen PNG/BMP images for documentation or visual verification (File -> Export -> Screen Image 40296)."""
+        return controller.export_screen_images(
+            output_dir=output_dir,
+            folder_name=folder_name,
+            all_screens=all_screens,
+            with_object_names=with_object_names,
+        )
+
+    @mcp.tool()
+    def cmore_get_project_diagnostics(
+        project_info: bool = True,
+        tag_counts: bool = True,
+        runtime_memory: bool = True,
+        update_project_info: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Read (and optionally update) Project Information (40419), Tag Cross Reference counts (40395), and Runtime Memory usage (40552)."""
+        return controller.get_project_diagnostics(
+            project_info=project_info,
+            tag_counts=tag_counts,
+            runtime_memory=runtime_memory,
+            update_project_info=update_project_info,
+        )
+
+    @mcp.tool()
+    def cmore_inspect_data_logging(close_after: bool = True) -> dict[str, Any]:
+        """Inspect Data Logging readiness (`Log Manager` 40635 / `Log List` 40636), returning clear guidance when no pens/events log yet."""
+        return controller.inspect_data_logging(close_after=close_after)
+
+    @mcp.tool()
+    def cmore_import_project_data(
+        source_project_path: str,
+        auto_complete: bool = True,
+    ) -> dict[str, Any]:
+        """Import reusable screens and databases from another `.eap9` project via File -> Import -> Project Data (40297)."""
+        return controller.import_project_data(
+            source_project_path=source_project_path,
+            auto_complete=auto_complete,
+        )
+
+    @mcp.tool()
+    def cmore_simulator_control(
+        action: str = "status",
+        tag_name: str | None = None,
+        value: str | int | float | None = None,
+        screen_number: int | None = None,
+        x: int | None = None,
+        y: int | None = None,
+    ) -> dict[str, Any]:
+        """Interactively control live `EA-Run.exe` C-more EA9 Simulator (`status`, `get_tags`, `set_tag`, `switch_screen`, `tap`, `stop`)."""
+        return controller.simulator_control(
+            action=action,
+            tag_name=tag_name,
+            value=value,
+            screen_number=screen_number,
+            x=x,
+            y=y,
+        )
 
     # =========================================================================
     # MCP Resources

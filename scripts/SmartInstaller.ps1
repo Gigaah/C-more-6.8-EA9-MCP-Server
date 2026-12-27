@@ -348,7 +348,7 @@ function New-WindowsShortcut {
 # ===========================================================================
 
 Clear-Host
-Write-Banner "C-more Programming Software Ver 6.8 (EA9) MCP Server - Installer V1.0"
+Write-Banner "C-more Programming Software Ver 6.8 (EA9) MCP Server - Installer V2.1"
 
 Write-Host ""
 Write-Host "  Welcome! This installer sets up everything needed for your AI" -ForegroundColor White
@@ -588,7 +588,7 @@ try {
     if ($UseOfflineWheels) {
         & $VenvPython -m pip install --no-index --find-links (Join-Path $TargetDir "wheels") -e "."
     } else {
-        Write-Info "Installing cmore-ea9-programmer-mcp (mcp, pydantic, pillow, pywinauto, pywin32, comtypes)..."
+        Write-Info "Installing cmore-ea9-programmer-mcp (mcp, pydantic, pillow, xlrd, xlwt, pywinauto, pywin32, comtypes)..."
         & $VenvPython -m pip install --retries 5 --timeout 60 -e "."
     }
     if ($LASTEXITCODE -ne 0) { throw "pip install failed with exit code $LASTEXITCODE." }
@@ -664,7 +664,7 @@ if ($cmore.Found -and $cmore.ExePath) { $verifyArgs += @("--ea-pgm-exe", $cmore.
 if ($TargetPanelIp -ne "") { $verifyArgs += @("--panel-ip", $TargetPanelIp) }
 if ($TargetPlcIp -ne "")   { $verifyArgs += @("--plc-ip", $TargetPlcIp) }
 
-Write-Info "Running live MCP stdio handshake (41 tools / 4 resources / 3 prompts) & system verification..."
+Write-Info "Running live MCP stdio handshake (74 tools / 4 resources / 3 prompts) & system verification..."
 & $VenvPython @verifyArgs
 $VerifyExit = $LASTEXITCODE
 

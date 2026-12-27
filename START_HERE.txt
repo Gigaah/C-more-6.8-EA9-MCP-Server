@@ -3,7 +3,7 @@
 ========================================================================
 
 HOW TO INSTALL:
-  * Single-file installer: Double-click C-more-6.8-EA9-MCP-InstallerV1.0.cmd
+  * Single-file installer: Double-click C-more-6.8-EA9-MCP-InstallerV2.1.cmd
   * Or from extracted folder: Double-click INSTALL.bat
 
 WHAT THE INSTALLER DOES:
@@ -16,13 +16,13 @@ WHAT THE INSTALLER DOES:
   * Checks and installs missing Visual C++ Runtime and Python 3.12 (with
     your permission via winget or python.org).
   * Builds an isolated Python virtual environment (.venv) with all Windows 11
-    UI Automation packages (pywinauto, pywin32, comtypes, pillow, mcp,
-    pydantic).
+    UI Automation & XLS packages (pywinauto, pywin32, comtypes, pillow,
+    xlrd, xlwt, mcp, pydantic).
   * Safely merges Antigravity, Claude Desktop, and/or Cursor MCP configs
     under 'cmore-ea9-programmer' (automatic timestamped backups and UTF-8
     JSON without BOM) so it coexists cleanly alongside 'cmore-programmer'
     (EA7) and 'domore-designer-brx'.
-  * Runs a live MCP stdio handshake self-test verifying all 41 tools,
+  * Runs a live MCP stdio handshake self-test verifying all 74 tools,
     4 resources, and 3 prompts, and prints your final readiness scorecard.
 
 Full documentation: see README.md

@@ -18,6 +18,19 @@ from cmore_ea9_programmer_mcp.cmore_csv import (
     parse_tag_csv,
     validate_tags,
 )
+from cmore_ea9_programmer_mcp.cmore_xls_recipe import (
+    convert_plc_tags_to_cmore,
+    generate_address_book_xls,
+    generate_event_xls,
+    generate_message_xls,
+    generate_recipe_csv,
+    parse_address_book_xls,
+    parse_event_xls,
+    parse_language_xls,
+    parse_message_xls,
+    parse_recipe_csv,
+    update_language_xls,
+)
 from cmore_ea9_programmer_mcp.config import ServerConfig, discover_cmore_installation
 from cmore_ea9_programmer_mcp.knowledge import (
     CMORE_HMI_OBJECTS,
@@ -228,9 +241,22 @@ async def test_mcp_server_registration() -> None:
     prompts = await server.list_prompts()
     tool_names = {t.name for t in tools}
 
-    assert len(tools) == 41
+    assert len(tools) == 74
     assert "cmore_discover_environment" in tool_names
     assert "cmore_convert_domore_tags" in tool_names
+    assert "cmore_convert_plc_tags" in tool_names
+    assert "cmore_generate_event_xls" in tool_names
+    assert "cmore_generate_message_xls" in tool_names
+    assert "cmore_generate_recipe_csv" in tool_names
+    assert "cmore_create_project" in tool_names
+    assert "cmore_configure_panel_manager" in tool_names
+    assert "cmore_configure_panel_network" in tool_names
+    assert "cmore_list_screens" in tool_names
+    assert "cmore_list_screen_objects" in tool_names
+    assert "cmore_modify_screen_object" in tool_names
+    assert "cmore_simulator_control" in tool_names
+    assert "cmore_get_project_diagnostics" in tool_names
+    assert "cmore_export_screen_images" in tool_names
     assert "cmore_export_tag_database" in tool_names
     assert "cmore_import_tag_database" in tool_names
     assert "cmore_launch_simulator" in tool_names
@@ -386,3 +412,239 @@ def test_live_host_cmore_ea9_discovery_on_windows() -> None:
     if inst.ea_pgm_exe:
         assert "C-more_EA9" in inst.ea_pgm_exe
         assert inst.ea_pgm_version and inst.ea_pgm_version.startswith("6.8")
+
+
+def test_v2_event_xls_simple_and_all_roundtrip(tmp_path: Path) -> None:
+    simple_xls = tmp_path / "evt_simple.XLS"
+    gen_s = generate_event_xls(
+        [
+            {
+                "event_name": "E-Stop Tripped",
+                "tag_name": "C0",
+                "data_type": "Discrete",
+                "alarm_state": "ON",
+                "alarm_text": "EMERGENCY STOP ACTIVE",
+                "back_color": "red",
+                "text_color": "white",
+                "confirmation": True,
+                "log": True,
+            },
+            {
+                "event_name": "High Temp",
+                "tag_name": "V100",
+                "data_type": "Unsigned_int_16",
+                "alarm_state": "INSIDE",
+                "limit_min": 250,
+                "limit_max": 999,
+                "alarm_text": "OVEN OVER-TEMP",
+                "back_color": "yellow",
+            },
+        ],
+        simple_xls,
+        mode="simple",
+    )
+    assert gen_s["ok"] is True
+    parsed_s = parse_event_xls(simple_xls)
+    assert parsed_s["mode"] == "simple"
+    assert parsed_s["count"] == 2
+    assert parsed_s["events"][0]["alarm_text"] == "EMERGENCY STOP ACTIVE"
+    assert parsed_s["events"][0]["back_color"] == 112
+    assert parsed_s["events"][1]["tag_data_type"] == "U16"
+
+    all_xls = tmp_path / "evt_all.XLS"
+    gen_a = generate_event_xls(
+        [
+            {
+                "event_no": 1,
+                "event_type": "EventTag",
+                "event_name": "Multi Action Alarm",
+                "tag_name": "C1",
+                "tag_data_type": "D",
+                "alarm_state": "ON",
+                "actions": [
+                    {"action_type": "Alarm", "text": "Critical Fault!", "back_color": "red"},
+                    {"action_type": "Tag", "tag_name": "V200", "tag_data_type": "U16", "write_value": "99"},
+                    {"action_type": "ScreenChange", "screen_change": 2},
+                ],
+            }
+        ],
+        all_xls,
+        mode="all",
+    )
+    assert gen_a["ok"] is True
+    parsed_a = parse_event_xls(all_xls)
+    assert parsed_a["mode"] == "all"
+    assert parsed_a["count"] == 1
+    assert len(parsed_a["events"][0]["actions"]) == 3
+    assert parsed_a["events"][0]["actions"][1]["write_value"] == "99"
+
+
+def test_v2_message_address_language_xls_and_utf16_recipe_roundtrip(tmp_path: Path) -> None:
+    msg_xls = tmp_path / "messages.XLS"
+    generate_message_xls(
+        [
+            {"msg_id": 1, "text": "System Ready", "text_color": "green", "back_color": "black", "font_size": 14, "String2": "Sistema Listo"},
+            {"msg_id": 2, "text": "Fault Active", "text_color": "white", "back_color": "red", "log": True},
+        ],
+        msg_xls,
+    )
+    p_msg = parse_message_xls(msg_xls)
+    assert p_msg["count"] == 2
+    assert p_msg["messages"][0]["String2"] == "Sistema Listo"
+    assert p_msg["messages"][1]["log"] is True
+
+    mail_xls = tmp_path / "(Mail)book.XLS"
+    generate_address_book_xls(
+        [{"id": 1, "name": "PlantMgr", "email": "mgr@plant.local"}],
+        mail_xls,
+        book_type="mail",
+    )
+    p_mail = parse_address_book_xls(mail_xls)
+    assert p_mail["book_type"] == "mail"
+    assert p_mail["count"] == 1
+
+    # Language XLS update roundtrip
+    import xlwt
+
+    lang_src = tmp_path / "lang_src.XLS"
+    wb = xlwt.Workbook()
+    ws = wb.add_sheet("Lang")
+    hdrs = ["Key1", "Key2", "Key3"] + [f"Language{i}" for i in range(1, 10)] + ["Key4"]
+    for c, h in enumerate(hdrs):
+        ws.write(0, c, h)
+    ws.write(1, 0, "_DO NOT MODIFY THIS ROW_")
+    ws.write(2, 0, "Main")
+    ws.write(2, 1, "PushButton1")
+    ws.write(2, 2, "OnText")
+    ws.write(2, 3, "START")
+    ws.write(2, 12, "0000000001")
+    wb.save(str(lang_src))
+
+    upd = update_language_xls(lang_src, [{"Key4": "1", "Language2": "INICIAR"}])
+    assert upd["updated_rows"] == 1
+    p_lang = parse_language_xls(lang_src)
+    assert p_lang["records"][0]["Language2"] == "INICIAR"
+
+    # UTF-16LE Recipe Sheet CSV roundtrip
+    rec_csv = tmp_path / "BatchRecipe.csv"
+    generate_recipe_csv(
+        columns=[
+            {"tag_name": "BATCH_NAME", "data_type": "ASCII_String"},
+            {"tag_name": "TARGET_TEMP", "data_type": "Unsigned_int_16"},
+            {"tag_name": "LINE_SPEED", "data_type": "Floating_PT_32"},
+        ],
+        rows=[
+            {"name": "Grade_A", "values": ["ABS-Black", 385, 12.5]},
+            {"name": "Grade_B", "values": {"BATCH_NAME": "PETG-Clear", "TARGET_TEMP": 410, "LINE_SPEED": 9.75}},
+        ],
+        output_path=rec_csv,
+    )
+    assert rec_csv.read_bytes().startswith(b"\xff\xfe")
+    p_rec = parse_recipe_csv(rec_csv)
+    assert p_rec["row_count"] == 2
+    assert p_rec["rows"][0]["name"] == "Grade_A"
+    assert p_rec["rows"][0]["values"]["BATCH_NAME"] == "ABS-Black"
+    assert p_rec["rows"][0]["values"]["TARGET_TEMP"] == 385
+    assert p_rec["rows"][1]["values"]["LINE_SPEED"] == 9.75
+
+
+def test_v2_domore_symbolic_and_click_productivity_bridges() -> None:
+    sym_csv = (
+        "// NICKNAMES\n"
+        "OvenPID.SP,Oven_Setpoint,REAL,Oven PID Setpoint\n"
+        "CycleTimer.ACC,Cycle_Elapsed_ms,DINT,Elapsed ms\n"
+        "CycleTimer.Done,Cycle_Complete,BIT,Timer Done\n"
+        "X0,Main_Air_OK,,Air Pressure Switch\n"
+    )
+    sym_res = convert_domore_doc_csv_to_cmore_tags(sym_csv, protocol_id=2511, device_name="BRX_SYM")
+    assert sym_res["ok"] is True
+    assert sym_res["converted_count"] == 4
+    by_tag = {t["tag_name"]: t for t in sym_res["tags"]}
+    assert by_tag["Oven_Setpoint"]["address"] == "OvenPID.SP"
+    assert by_tag["Oven_Setpoint"]["data_type"] == "Floating_PT_32"
+    assert by_tag["Cycle_Elapsed_ms"]["data_type"] == "Signed_int_32"
+    assert by_tag["Cycle_Complete"]["data_type"] == "Discrete"
+
+    click_csv = (
+        "Address,Nickname,Data Type\n"
+        "X001,Start_PB,Bit\n"
+        "DS1,Batch_Target,INT\n"
+        "DF1,Line_FPM,FLOAT\n"
+        "TXT1,Lot_Code,TEXT\n"
+    )
+    click_res = convert_plc_tags_to_cmore(click_csv, plc_family="click", device_name="CLICK_PLC")
+    assert click_res["ok"] is True
+    assert click_res["converted_count"] == 4
+    c_by_tag = {t["tag_name"]: t for t in click_res["tags"]}
+    assert c_by_tag["Start_PB"]["data_type"] == "Discrete"
+    assert c_by_tag["Line_FPM"]["data_type"] == "Floating_PT_32"
+    assert c_by_tag["Lot_Code"]["data_type"] == "ASCII_String"
+
+    prod_csv = (
+        "Tag Name,Data Type,System ID\n"
+        "MainMotorRun,BO,C-000001\n"
+        "TankLevel,F32,F32-000001\n"
+        "BatchNumber,S32,S32-000001\n"
+        "RecipeCode,STR,STR-000001\n"
+    )
+    prod_res = convert_plc_tags_to_cmore(prod_csv, plc_family="productivity", device_name="PROD_PLC")
+    assert prod_res["ok"] is True
+    p_by_tag = {t["tag_name"]: t for t in prod_res["tags"]}
+    assert p_by_tag["MainMotorRun"]["data_type"] == "Discrete"
+    assert p_by_tag["TankLevel"]["data_type"] == "Floating_PT_32"
+    assert p_by_tag["BatchNumber"]["data_type"] == "Signed_int_32"
+    assert p_by_tag["RecipeCode"]["data_type"] == "ASCII_String"
+
+
+def test_v2_ftp_address_book_string_id_and_aliases(tmp_path: Path) -> None:
+    from cmore_ea9_programmer_mcp.cmore_xls_recipe import (
+        generate_address_book_xls,
+        parse_address_book_xls,
+    )
+
+    ftp_xls = tmp_path / "ftp_alias.xls"
+    gen = generate_address_book_xls(
+        [{"name": "LogSrv", "ip_address": "192.168.1.50", "path": "/logs", "id": "cmoreftp", "password": "pw"}],
+        ftp_xls,
+        book_type="ftp",
+    )
+    assert gen["ok"] is True
+    parsed = parse_address_book_xls(ftp_xls)
+    assert parsed["count"] == 1
+    assert parsed["entries"][0]["FTPAddrID"] == 1.0
+    assert parsed["entries"][0]["ServerName"] == "LogSrv"
+    assert parsed["entries"][0]["ServerAddress"] == "192.168.1.50"
+    assert parsed["entries"][0]["ID"] == "cmoreftp"
+
+
+def test_v2_controller_screen_object_crud_and_simulator_mock(tmp_path: Path) -> None:
+    cfg = ServerConfig(backup_root=str(tmp_path / "b"), audit_log_path=str(tmp_path / "a.jsonl"))
+    safety = SafetyManager(cfg)
+    backend = MockUIABackend()
+    ctrl = CmoreController(cfg, safety, backend=backend)
+
+    scr = ctrl.list_screens()
+    assert scr["ok"] is True
+    assert scr["count"] == 2
+
+    objs = ctrl.list_screen_objects()
+    assert objs["ok"] is True
+    assert objs["count"] == 2
+    assert objs["objects"][0]["name"] == "PushButton1"
+
+    mod = ctrl.modify_screen_object("PushButton1", action="resize", x=30, y=50, width=140, height=64)
+    assert mod["ok"] is True
+    assert mod["geometry"] == {"ok": True, "left": 30, "top": 50, "width": 140, "height": 64}
+
+    # Line Trend Graph with pens list passes pre-GUI validation without single tag_name
+    trend_dry = ctrl.place_objects_batch(
+        [{"type": "Line Trend Graph", "x": 40, "y": 80, "w": 360, "h": 220, "pens": [{"tag": "R10", "legend": "Temp"}]}],
+        dry_run=True,
+    )
+    assert trend_dry["ok"] is True
+
+    sim_set = ctrl.simulator_control("set_tag", tag_name="C0", value=1)
+    assert sim_set["ok"] is True
+    assert sim_set["after"]["value"] == "1"
+    sim_stop = ctrl.simulator_control("stop")
+    assert sim_stop["ok"] is True

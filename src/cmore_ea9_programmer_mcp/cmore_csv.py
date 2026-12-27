@@ -68,6 +68,8 @@ EVENT_CSV_HEADERS = [
 
 _TAG_NAME_INVALID_RE = re.compile(r'["\r\n\t]')
 _DOMORE_ADDR_RE = re.compile(r"^([A-Za-z]+)(\d+)(?::([A-Za-z0-9]+))?(?:\.([A-Za-z0-9_]+))?$")
+_DOMORE_SYMBOLIC_FIELD_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\[(\d+)\])?(?:\.([A-Za-z0-9_]+))?$")
+_DOMORE_SYMBOLIC_PROTOCOLS = {2511, 2501}
 
 
 @dataclass
@@ -340,39 +342,75 @@ def validate_tags(tags: list[CmoreTagRecord | dict[str, Any]]) -> TagValidationR
 # =============================================================================
 
 
-def infer_cmore_type_from_domore_element(element: str) -> tuple[str, int]:
-    """Infer (DataType, DataCount) for a Do-more/BRX element like 'X0', 'C10', 'V100', 'D0', 'R5', 'SS0'."""
-    elem = element.strip().upper()
-    m = _DOMORE_ADDR_RE.match(elem)
-    if not m:
-        return ("Unsigned_int_16", 1)
-    prefix, _num, cast, field_name = m.groups()
+def infer_cmore_type_from_domore_element(element: str, extra_info: str = "") -> tuple[str, int]:
+    """Infer (DataType, DataCount) for a Do-more/BRX built-in or Symbolic/Heap element ('X0', 'R5', 'myTimer.ACC', 'myPID.SP')."""
+    elem = element.strip()
+    elem_up = elem.upper()
+    m = _DOMORE_ADDR_RE.match(elem_up)
+    if m:
+        prefix, _num, cast, field_name = m.groups()
 
-    if field_name:
-        if field_name in {"DONE", "ENABLED", "RESET", "UP", "DOWN", "ZERO", "INRANGE"}:
-            return ("Discrete", 1)
-        if field_name in {"ACC", "PRESET", "TIME"}:
-            return ("Signed_int_32", 1)
+        if field_name:
+            if field_name in {
+                "DONE", "ENABLED", "RESET", "UP", "DOWN", "ZERO", "INRANGE",
+                "RUNNING", "PAUSED", "HOLD", "COMPLETE", "AUTO", "MANUAL",
+            }:
+                return ("Discrete", 1)
+            if field_name in {"SP", "PV", "OUTPUT", "BIAS", "GAIN", "KP", "KI", "KD", "SOAKTEMP"}:
+                return ("Floating_PT_32", 1)
+            if field_name in {"ACC", "PRESET", "TIME", "CURRENTSTEP", "COUNTS"}:
+                return ("Signed_int_32", 1)
 
-    if cast:
-        c_up = cast.upper()
-        if c_up.startswith("R"):
-            return ("Floating_PT_32", 1)
-        if c_up.startswith("SD"):
-            return ("Signed_int_32", 1)
-        if c_up.startswith("UD"):
-            return ("Unsigned_int_32", 1)
-        if c_up.startswith("S"):
-            return ("Signed_int_16", 1)
-        if c_up.startswith("U"):
-            return ("Unsigned_int_16", 1)
-        if c_up.isdigit():
-            return ("Discrete", 1)
+        if cast:
+            c_up = cast.upper()
+            if c_up.startswith("R"):
+                return ("Floating_PT_32", 1)
+            if c_up.startswith("SD"):
+                return ("Signed_int_32", 1)
+            if c_up.startswith("UD"):
+                return ("Unsigned_int_32", 1)
+            if c_up.startswith("S"):
+                return ("Signed_int_16", 1)
+            if c_up.startswith("U"):
+                return ("Unsigned_int_16", 1)
+            if c_up.isdigit():
+                return ("Discrete", 1)
 
-    dtype = DOMORE_BLOCK_TO_CMORE_TYPE.get(prefix, "Unsigned_int_16")
-    if dtype == "ASCII_String":
-        return ("ASCII_String", 64 if prefix == "SS" else 128)
-    return (dtype, 1)
+        dtype = DOMORE_BLOCK_TO_CMORE_TYPE.get(prefix, "Unsigned_int_16")
+        if dtype == "ASCII_String":
+            return ("ASCII_String", 64 if prefix == "SS" else 128)
+        return (dtype, 1)
+
+    # Do-more Symbolic / Heap / User Struct field inference (e.g. 'myTimer.ACC', 'myTimer.Done', 'OvenPID.SP')
+    ms = _DOMORE_SYMBOLIC_FIELD_RE.match(elem)
+    if ms:
+        _base, _idx, sym_field = ms.groups()
+        if sym_field:
+            sf = sym_field.upper()
+            if sf in {
+                "DONE", "ENABLED", "RESET", "UP", "DOWN", "ZERO", "INRANGE",
+                "RUNNING", "PAUSED", "HOLD", "COMPLETE", "AUTO", "MANUAL", "EN", "DN",
+            } or sf.startswith("BIT"):
+                return ("Discrete", 1)
+            if sf in {"SP", "PV", "OUTPUT", "OUT", "BIAS", "GAIN", "KP", "KI", "KD", "RATE", "TEMP"}:
+                return ("Floating_PT_32", 1)
+            if sf in {"ACC", "PRESET", "PRE", "TIME", "COUNT", "STEP"}:
+                return ("Signed_int_32", 1)
+
+    hint = extra_info.strip().upper()
+    if any(k in hint for k in ("REAL", "FLOAT")):
+        return ("Floating_PT_32", 1)
+    if any(k in hint for k in ("STRING", "ASCII", "STR")):
+        return ("ASCII_String", 64)
+    if any(k in hint for k in ("BIT", "BOOL", "DISCRETE", "COIL", "CONTACT")):
+        return ("Discrete", 1)
+    if any(k in hint for k in ("DWORD", "UDINT", "UNSIGNED 32", "U32")):
+        return ("Unsigned_int_32", 1)
+    if any(k in hint for k in ("DINT", "SIGNED 32", "SDWORD", "S32", "TIMER", "COUNTER")):
+        return ("Signed_int_32", 1)
+    if any(k in hint for k in ("INT", "SIGNED 16", "S16")):
+        return ("Signed_int_16", 1)
+    return ("Unsigned_int_16", 1)
 
 
 _DOMORE_SCHEMA_TYPES = {
@@ -461,10 +499,20 @@ def convert_domore_doc_csv_to_cmore_tags(
             skipped_schema_rows += 1
             continue
 
+        col2 = row[2].strip() if len(row) > 2 else ""
+        is_symbolic_proto = int(protocol_id) in _DOMORE_SYMBOLIC_PROTOCOLS
+
         if not col0_is_addr and col1_is_addr:
             nickname, elem = col0, col1
-        else:
+        elif col0_is_addr:
             elem, nickname = col0, col1
+        elif is_symbolic_proto and _DOMORE_SYMBOLIC_FIELD_RE.match(col0):
+            # Do-more Symbolic Addressing (2511 / 2501): Fully Nicknamed Heap Items & Struct Fields (e.g. myTimer.ACC, OvenPID.SP)
+            elem = col0
+            nickname = col1 if (col1 and not col1.upper().startswith(("BIT", "REAL", "DINT", "INT", "WORD", "TIMER", "COUNTER", "PID", "STRING"))) else col0
+        else:
+            skipped.append(col0)
+            continue
 
         if not nickname and not include_unnamed:
             skipped.append(elem)
@@ -478,7 +526,9 @@ def convert_domore_doc_csv_to_cmore_tags(
             tag_name = f"{base_name}_{suffix}"
         used_names.add(tag_name.lower())
 
-        dtype, dcount = infer_cmore_type_from_domore_element(elem)
+        extra_hint = f"{col1} {col2}" if elem == col0 and nickname == col0 else col2
+        dtype, dcount = infer_cmore_type_from_domore_element(elem, extra_info=extra_hint)
+        out_addr = elem if (is_symbolic_proto and not col0_is_addr and not col1_is_addr) else elem.upper()
         tags.append(
             CmoreTagRecord(
                 protocol_id=protocol_id,
@@ -487,7 +537,7 @@ def convert_domore_doc_csv_to_cmore_tags(
                 data_type=dtype,
                 data_count=dcount,
                 retentive=0,
-                address=elem.upper(),
+                address=out_addr,
                 array_start=0,
                 array_end=0,
             )

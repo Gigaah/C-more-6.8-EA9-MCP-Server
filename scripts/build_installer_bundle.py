@@ -1,10 +1,10 @@
-"""Build self-contained Windows 11 V1.0 single-file installer and revision/SHA-256 history into dist/.
+"""Build self-contained Windows 11 V2.1 single-file installer and revision/SHA-256 history into dist/.
 
 Matches Do-more Designer MCP V4.3 & C-more 2.78 SP2 MCP V5.1 packaging conventions:
-  1. dist/C-more-6.8-EA9-MCP-InstallerV1.0.cmd
+  1. dist/C-more-6.8-EA9-MCP-InstallerV2.1.cmd
      Single-file self-extracting Windows 11 installer (pure ASCII + CRLF,
      SHA-256 verified embedded payload, launches scripts/SmartInstaller.ps1 directly).
-  2. dist/C-more-6.8-EA9-MCP-InstallerV1.0-Revision-Notes--And-SHA256-Hashes.txt
+  2. dist/C-more-6.8-EA9-MCP-InstallerV2.1-Revision-Notes--And-SHA256-Hashes.txt
      Complete revision notes history and SHA-256 hashes (pure ASCII + CRLF).
 """
 
@@ -19,8 +19,8 @@ import textwrap
 import zipfile
 from pathlib import Path
 
-RELEASE_VERSION = "V1.0"
-PACKAGE_VERSION = "1.0.0"
+RELEASE_VERSION = "V2.1"
+PACKAGE_VERSION = "2.1.0"
 PAYLOAD_BEGIN = ":::CMORE_EA9_PAYLOAD_ZIP_BEGIN:::"
 PAYLOAD_END = ":::CMORE_EA9_PAYLOAD_ZIP_END:::"
 
@@ -29,7 +29,12 @@ REVISION_NOTES_FILENAME = (
     f"C-more-6.8-EA9-MCP-Installer{RELEASE_VERSION}-Revision-Notes--And-SHA256-Hashes.txt"
 )
 
-LEGACY_DIST_FILENAMES: set[str] = set()
+LEGACY_DIST_FILENAMES: set[str] = {
+    "C-more-6.8-EA9-MCP-InstallerV1.0.cmd",
+    "C-more-6.8-EA9-MCP-InstallerV1.0-Revision-Notes--And-SHA256-Hashes.txt",
+    "C-more-6.8-EA9-MCP-InstallerV2.0.cmd",
+    "C-more-6.8-EA9-MCP-InstallerV2.0-Revision-Notes--And-SHA256-Hashes.txt",
+}
 
 # Files that MUST have Windows CRLF (\r\n) line endings inside the bundle
 CRLF_SUFFIXES = {".bat", ".cmd", ".ps1", ".txt"}
@@ -117,7 +122,7 @@ def build_zip_payload_bytes(
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for src_path, arcname in entries:
             data = _normalize_bytes(src_path)
-            zi = zipfile.ZipInfo(arcname, date_time=(2026, 12, 26, 0, 0, 0))
+            zi = zipfile.ZipInfo(arcname, date_time=(2026, 12, 27, 0, 0, 0))
             zi.compress_type = zipfile.ZIP_DEFLATED
             zi.external_attr = 0o644 << 16
             zf.writestr(zi, data)
@@ -229,8 +234,8 @@ def format_revision_notes_and_hashes(
         "C-MORE PROGRAMMING SOFTWARE VER 6.8 (EA9 SERIES) MCP SERVER (WINDOWS 11)",
         f"INSTALLER {RELEASE_VERSION} -- REVISION NOTES HISTORY & SHA-256 HASHES",
         "================================================================================",
-        "Release Date      : 2026-12-26",
-        f"Current Version   : {RELEASE_VERSION} (Package v{PACKAGE_VERSION} -- 41 Tools, 4 Resources, 3 Prompts)",
+        "Release Date      : 2026-12-27",
+        f"Current Version   : {RELEASE_VERSION} (Package v{PACKAGE_VERSION} -- 74 Tools, 4 Resources, 3 Prompts)",
         f"Installer File    : {SINGLE_FILE_FILENAME}",
         "Privilege Model   : Standard User (Medium Integrity / Zero UAC Elevation Required)",
         "Target Platform   : Windows 11 (64-bit) + AutomationDirect C-more Ver 6.8 (EA9)",
@@ -254,17 +259,108 @@ def format_revision_notes_and_hashes(
         "  verifies the complete archive automatically before launching SmartInstaller.ps1.",
         "",
         "================================================================================",
-        f"COMPLETE REVISION HISTORY ({RELEASE_VERSION})",
+        f"COMPLETE REVISION HISTORY (V1.0 -> {RELEASE_VERSION})",
         "================================================================================",
         "",
         "--------------------------------------------------------------------------------",
-        "VERSION 1.0 (2026-12-26) -- Production C-more 6.8 (EA9) MCP Server (Built on EA7 V5.1)",
+        "VERSION 2.1 (2026-12-27) -- 100% Zero-Touch 74/74 Live Verification Hardening",
         "--------------------------------------------------------------------------------",
         "File Names & SHA-256 Hashes:",
         f"  * {SINGLE_FILE_FILENAME} ({cmd_size_bytes:,} bytes)",
         f"      SHA-256          : {cmd_sha256}",
         f"      Embedded Payload : {payload_sha256}",
         f"  * {REVISION_NOTES_FILENAME}",
+        "  * Standalone .zip    : Not generated (single-file .cmd only)",
+        "",
+        "Fixes & Hardening in V2.1 (74/74 Tools Verified 100% Zero-Touch on EA-PGM.exe v6.81):",
+        "  1. Atomic Screen Deletion & Rename/Option Dialog Hardening:",
+        "     - cmore_manage_screen(action='delete') now selects the target screen row",
+        "       inside Delete Screen (40219) SysListView32 (aid=104), clicks Delete",
+        "       (aid=1), confirms #32770 Yes (aid=6), and closes Delete Screen (aid=2)",
+        "       with zero residual modal dialogs.",
+        "     - cmore_configure_screen populates both To -> Screen Number (Edit 1320)",
+        "       and To -> Screen Name (Edit 1322) and clicks Rename (Button 1) in",
+        "       Rename Screen (40218), preventing Error GUI-015, and ensures Screen",
+        "       Option (40223) closes cleanly after swatch selection.",
+        "  2. Existing-Object Text Editing & Cross-Process Diagnostics Readback:",
+        "     - cmore_modify_screen_object(action='edit') and configure_ea9_object_dialog",
+        "       now accept 'text' alongside 'label' so Static Text and single-caption",
+        "       objects update seamlessly during live edits.",
+        "     - _enum_hwnd_controls upgraded from GetWindowTextW to cross-process",
+        "       WM_GETTEXT (_get_hwnd_text) so cmore_get_project_diagnostics reads and",
+        "       updates all Project Information (40419) fields (1437, 1332, 1334, 1339,",
+        "       1340, 1314) reliably with case-insensitive Author/Comments aliases, plus",
+        "       auto-Refresh (cid=4053) and {ESC} dismissal on modeless Tag Cross",
+        "       Reference (40395).",
+        "  3. Productivity Series Tag Types & FTP/Mail Address Book Field Aliases:",
+        "     - cmore_convert_plc_tags(plc_family='productivity') maps Productivity",
+        "       shorthand types & System ID prefixes accurately (BO/C- -> Discrete,",
+        "       F32/F32- -> Floating_PT_32, S32 -> Signed_int_32, U32 -> Unsigned_int_32,",
+        "       STR -> ASCII_String).",
+        "     - cmore_generate_address_book_xls(book_type='ftp') maps non-numeric 'id'",
+        "       values directly to EA9's FTP username ('ID') column while auto-numbering",
+        "       FTPAddrID, and supports name/ip_address/address field aliases.",
+        "",
+        "--------------------------------------------------------------------------------",
+        "VERSION 2.0 (2026-12-27) -- Complete Tier 1, Tier 2 & Tier 3 EA9 Automation Suite",
+        "--------------------------------------------------------------------------------",
+        "File Names & SHA-256 Hashes:",
+        "  * C-more-6.8-EA9-MCP-InstallerV2.0.cmd (219,894 bytes)",
+        "      SHA-256          : 63db7e8e06984c7bdbaf05ce189d48be2f13a2ea9fa16f6271715163d7fc6663",
+        "      Embedded Payload : 4871606893c925930e4c798938afacc525601de0168e67f4dd61341a74c81a33",
+        "  * C-more-6.8-EA9-MCP-InstallerV2.0-Revision-Notes--And-SHA256-Hashes.txt",
+        "  * Standalone .zip    : Not generated (single-file .cmd only)",
+        "",
+        "New in V2.0 (74 Tools -- Live-Verified Against EA-PGM.exe v6.81.0.0 & EA-Run.exe):",
+        "  1. Tier 1 -- Native BIFF8 .XLS Databases, Project/Panel Setup, Object CRUD & Simulator:",
+        "     - Native BIFF8 .XLS (OLE2 xlwt/xlrd) generator, parser, and live two-step",
+        "       Import/Export for Event Manager Database (40439/40442, supporting both",
+        "       31-column Simple(Alarm) and 26-column All 11-action formats) and Message",
+        "       Database (40372/40298, 19-column sheet='Message', Languages 1..9).",
+        "     - Atomic Project Creation (cmore_create_project automating 40290 Start a",
+        "       Project: Panel Type, Orientation, [All] Brand Filter + PLC Protocol) and",
+        "       Panel Manager Configuration (cmore_configure_panel_manager automating",
+        "       40404 for panel model, start screen, screensaver, and DEV001 PLC IP/port).",
+        "     - Screen Inventory & Existing-Object CRUD (cmore_list_screens,",
+        "       cmore_manage_screen for new/duplicate/delete/copy/paste,",
+        "       cmore_list_screen_objects via docked Property List ComboBox, and",
+        "       cmore_modify_screen_object for 1px resize/move, dialog edit, delete,",
+        "       duplicate, lock/unlock, hide/show, and z-order).",
+        "     - Interactive EA-Run.exe Simulator Control (cmore_simulator_control:",
+        "       status, get_tags, set_tag via Tag List cid=1005 + Edit cid=1007,",
+        "       switch_screen via Screen List cid=1008, HiDPI-scaled touch tap on",
+        "       EA9-Run canvas, and clean stop).",
+        "  2. Tier 2 -- Multi-Tab Complex Objects, UTF-16 Recipes, PLC Bridges & Screen Images:",
+        "     - Multi-tab complex object support in cmore_place_objects_batch: Multi-State",
+        "       Text Indicator (Message tab states/colors), Line Trend Graph (Pen tab",
+        "       pens 1..16 + axis scale), Call Recipe / Recipe (recipe_sheet binding &",
+        "       write_event_tag), Alarm List (Display confirm buttons), Popup Window",
+        "       Frame (popup_screen + title_text), QR (qr_text + error_level), universal",
+        "       Option-tab visibility_tag, and Password-tab password_groups.",
+        "     - Unicode UTF-16LE tab-delimited Recipe Sheet (!Tag:Type) generator, parser,",
+        "       and live Recipe Database (40401) importer/exporter.",
+        "     - Expanded PLC Tag Bridges: Do-more Symbolic Addressing (2511/2501) support",
+        "       for Heap/Struct nicknames (OvenPID.SP, CycleTimer.ACC/.Done) plus CLICK,",
+        "       Productivity Series, and Modbus Tag CSV bridge (cmore_convert_plc_tags).",
+        "     - Batch Export Screen Images (cmore_export_screen_images automating 40296).",
+        "  3. Tier 3 -- Panel Network, Multi-Language/Address Book XLS & Project Diagnostics:",
+        "     - Panel Network Configuration (cmore_configure_panel_network automating",
+        "       40409 across Panel Name, Ethernet IP/DHCP, Web Server, FTP, Email SMTP,",
+        "       and Remote Access).",
+        "     - Multi-Language Language Edit .XLS (40376/40369) & Mail/FTP Address Book",
+        "       .XLS (40374/40367) offline generators/updaters and live Import/Export.",
+        "     - Project Reuse & Diagnostics Readback: cmore_import_project_data (40297),",
+        "       cmore_get_project_diagnostics (Project Info 40419, Tag Cross Reference",
+        "       counts 40395, Runtime Memory usage 40552), and cmore_inspect_data_logging.",
+        "",
+        "--------------------------------------------------------------------------------",
+        "VERSION 1.0 (2026-12-26) -- Production C-more 6.8 (EA9) MCP Server (Built on EA7 V5.1)",
+        "--------------------------------------------------------------------------------",
+        "File Names & SHA-256 Hashes:",
+        "  * C-more-6.8-EA9-MCP-InstallerV1.0.cmd (154,456 bytes)",
+        "      SHA-256          : 8e51c82f5ab8fb1f86d2d52df9a88cd75202ee9f5224c839f32a38c0a6afd5f5",
+        "      Embedded Payload : ae2ab877db3dba4d9c5e8be77f9acb56898c89c89615e18d936edee90ac7defa",
+        "  * C-more-6.8-EA9-MCP-InstallerV1.0-Revision-Notes--And-SHA256-Hashes.txt",
         "  * Standalone .zip    : Not generated (single-file .cmd only)",
         "",
         "Architecture & All EA7 V1.0-V5.1 Lessons Learned Applied to C-more 6.8 (EA9):",
@@ -364,7 +460,7 @@ def build_all(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Build Windows 11 single-file V1.0 installer and revision/SHA-256 history for C-more Ver 6.8 (EA9) MCP."
+        description="Build Windows 11 single-file V2.1 installer and revision/SHA-256 history for C-more Ver 6.8 (EA9) MCP."
     )
     parser.add_argument(
         "--repo-root",

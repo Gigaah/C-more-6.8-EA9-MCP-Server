@@ -8,6 +8,13 @@ from pathlib import Path
 from typing import Any
 
 from .cmore_csv import parse_tag_csv, validate_tags
+from .cmore_xls_recipe import (
+    parse_address_book_xls,
+    parse_event_xls,
+    parse_language_xls,
+    parse_message_xls,
+    parse_recipe_csv,
+)
 from .config import ServerConfig, discover_cmore_installation, is_process_elevated
 from .knowledge import (
     CMORE_HMI_OBJECTS,
@@ -780,12 +787,53 @@ class CmoreController:
             actions.append(f"switched_to:{screen_number}")
 
         if name is not None:
+            cur_num = screen_number
+            if cur_num is None:
+                cur_num = (parse_cmore_window_title(self._require_main_window().title).get("screen_number") or 1)
             self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["screen.rename"])
             dlg = self._wait_for_dialog(main, timeout=4.0)
             if dlg is not None:
                 try:
-                    self.backend.set_control_text(dlg.handle, ControlSpec(control_type="Edit", found_index=0), name)
-                    self._confirm_dialog_ok_and_wait_closed(main, dlg.handle)
+                    # EA9 v6.81 Rename Screen (40218) has From (1317/1319) and To (1320 Screen Number, 1322 Screen Name, Button 1 'Rename')!
+                    set_via_hwnd = False
+                    if hasattr(self.backend, "_enum_hwnd_controls"):
+                        rctrls = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
+                        ed_1320 = next((c for c in rctrls if c.ctrl_id == 1320), None)
+                        ed_1322 = next((c for c in rctrls if c.ctrl_id == 1322), None)
+                        if ed_1320 is not None and ed_1322 is not None:
+                            from_1317 = next((c for c in rctrls if c.ctrl_id == 1317 and c.text.strip().isdigit()), None)
+                            target_num_str = from_1317.text.strip() if from_1317 else str(int(cur_num))
+                            self.backend._send_msg_timeout(ed_1320.hwnd, 0x000C, 0, target_num_str)  # type: ignore[attr-defined]
+                            self.backend._send_msg_timeout(ed_1322.hwnd, 0x000C, 0, str(name))  # type: ignore[attr-defined]
+                            set_via_hwnd = True
+                    if not set_via_hwnd:
+                        try:
+                            self.backend.set_control_text(
+                                dlg.handle, ControlSpec(automation_id="1320", control_type="Edit"), str(int(cur_num))
+                            )
+                            self.backend.set_control_text(
+                                dlg.handle, ControlSpec(automation_id="1322", control_type="Edit"), str(name)
+                            )
+                        except Exception:
+                            self.backend.set_control_text(dlg.handle, ControlSpec(control_type="Edit", found_index=0), name)
+
+                    try:
+                        self.backend.click_control(dlg.handle, ControlSpec(name="Rename", control_type="Button"))
+                    except Exception:
+                        self._confirm_dialog_ok_and_wait_closed(main, dlg.handle)
+
+                    close_dl = time.time() + 2.0
+                    while time.time() < close_dl:
+                        cur_d = self.backend.get_active_dialog(main.handle, main.pid)
+                        if cur_d is None:
+                            break
+                        if cur_d.handle != dlg.handle and cur_d.class_name == "#32770":
+                            # Dismiss any popup if triggered
+                            try:
+                                self.backend.click_control(cur_d.handle, ControlSpec(name="OK", control_type="Button"))
+                            except Exception:
+                                self.backend.close_window(cur_d.handle)
+                        time.sleep(0.10)
                     actions.append(f"renamed:{name}")
                 except Exception as exc:
                     actions.append(f"rename_warn:{exc}")
@@ -888,6 +936,13 @@ class CmoreController:
                             actions.append(f"bg_screen_warn:{exc}")
 
                 closed = self._confirm_dialog_ok_and_wait_closed(main, dlg.handle)
+                if not closed:
+                    try:
+                        self.backend.click_control(dlg.handle, ControlSpec(automation_id="1", control_type="Button"))
+                        time.sleep(0.20)
+                        closed = self.backend.get_active_dialog(main.handle, main.pid) is None
+                    except Exception:
+                        pass
                 actions.append(f"screen_option_closed:{closed}")
             time.sleep(0.20)
 
@@ -1019,11 +1074,14 @@ class CmoreController:
 
             tag_val = obj.get("tag_name") if obj.get("tag_name") is not None else obj.get("tag")
             str_tag_val = obj.get("string_tag")
+            pens_val = obj.get("pens")
             if otype == "Dynamic Text":
                 if not (str_tag_val or tag_val):
                     raise ValueError(
                         f"Object[{idx}] ('Dynamic Text') requires 'string_tag' or 'tag_name' (or alias 'tag') before GUI placement."
                     )
+            elif otype == "Line Trend Graph" and isinstance(pens_val, list) and pens_val:
+                pass
             elif otype in TAG_REQUIRED_HMI_OBJECTS:
                 if tag_val is None or not str(tag_val).strip():
                     raise ValueError(
@@ -1075,6 +1133,27 @@ class CmoreController:
                     "on_back_color": resolve_cmore_color_index(obj.get("on_back_color")),
                     "off_text_color": resolve_cmore_color_index(obj.get("off_text_color")),
                     "on_text_color": resolve_cmore_color_index(obj.get("on_text_color")),
+                    # V2.0 Multi-tab complex object & universal Option/Password properties
+                    "object_name": obj.get("object_name"),
+                    "visibility_tag": obj.get("visibility_tag"),
+                    "visibility_value": obj.get("visibility_value"),
+                    "password_groups": obj.get("password_groups"),
+                    "states": obj.get("states"),
+                    "message_mode": obj.get("message_mode"),
+                    "pens": obj.get("pens"),
+                    "scale_min": obj.get("scale_min"),
+                    "scale_max": obj.get("scale_max"),
+                    "log_data": obj.get("log_data"),
+                    "recipe_sheet": obj.get("recipe_sheet"),
+                    "recipe_mode": obj.get("recipe_mode"),
+                    "write_event_tag": obj.get("write_event_tag"),
+                    "popup_screen": obj.get("popup_screen"),
+                    "title_text": obj.get("title_text"),
+                    "modal": obj.get("modal"),
+                    "qr_text": obj.get("qr_text"),
+                    "error_level": obj.get("error_level"),
+                    "qr_version": obj.get("qr_version"),
+                    "show_confirm_buttons": obj.get("show_confirm_buttons"),
                 }
             )
 
@@ -1468,3 +1547,1512 @@ class CmoreController:
             main = self._require_main_window()
             handle = main.handle
         return self.backend.capture_screenshot(handle=handle, output_path=output_path)
+
+    # =========================================================================
+    # V2.0 Tier 1-3 Live Automation Methods
+    # =========================================================================
+
+    _PROTOCOL_GUI_NAMES: dict[str, str] = {
+        "2510": "Do-more Ethernet (Built-in memory only)",
+        "domore_ethernet": "Do-more Ethernet (Built-in memory only)",
+        "do-more ethernet": "Do-more Ethernet (Built-in memory only)",
+        "automationdirect do-more ethernet": "Do-more Ethernet (Built-in memory only)",
+        "2511": "Do-more Ethernet Symbolic Addressing (Full Memory)",
+        "domore_symbolic_ethernet": "Do-more Ethernet Symbolic Addressing (Full Memory)",
+        "do-more symbolic ethernet": "Do-more Ethernet Symbolic Addressing (Full Memory)",
+        "automationdirect do-more symbolic ethernet": "Do-more Ethernet Symbolic Addressing (Full Memory)",
+        "2500": "Do-more Serial (Built-in memory only)",
+        "domore_serial": "Do-more Serial (Built-in memory only)",
+        "2501": "Do-more Serial Symbolic Addressing (Full Memory)",
+        "domore_symbolic_serial": "Do-more Serial Symbolic Addressing (Full Memory)",
+        "212": "Productivity Ethernet",
+        "productivity_ethernet": "Productivity Ethernet",
+        "automationdirect productivity series ethernet": "Productivity Ethernet",
+        "201": "Productivity Serial",
+        "211": "Modbus TCP/IP Ethernet",
+        "modbus_tcp": "Modbus TCP/IP Ethernet",
+        "modbus tcp/ip": "Modbus TCP/IP Ethernet",
+        "200": "Modbus RTU",
+        "modbus_rtu": "Modbus RTU",
+        "click_ethernet": "CLICK Ethernet",
+        "click ethernet": "CLICK Ethernet",
+        "click_serial": "CLICK Serial",
+        "click serial": "CLICK Serial",
+        "409": "EtherNet/IP Client Tag-Based (Control/CompactLogix)",
+        "407": "EtherNet/IP Client (MicroLogix 1100/1400)",
+        "415": "EtherNet/IP Client Tag-Based (Micro800)",
+    }
+
+    def _resolve_gui_protocol_label(self, raw_proto: str | int | None) -> str | None:
+        if raw_proto is None:
+            return None
+        s = str(raw_proto).strip()
+        if not s:
+            return None
+        key = s.lower().replace("-", "-")
+        if key in self._PROTOCOL_GUI_NAMES:
+            return self._PROTOCOL_GUI_NAMES[key]
+        key_u = key.replace(" ", "_")
+        if key_u in self._PROTOCOL_GUI_NAMES:
+            return self._PROTOCOL_GUI_NAMES[key_u]
+        return s
+
+    def _set_win32_ip_control(self, dlg_handle: int, ip_ctrl_id: int, ip_str: str) -> bool:
+        """Populate a Win32 SysIPAddress32 (4 child Edit octets) inside Panel Manager / Protocol Setup."""
+        parts = [p.strip() for p in ip_str.strip().split(".")]
+        if len(parts) != 4 or not all(p.isdigit() and 0 <= int(p) <= 255 for p in parts):
+            raise ValueError(f"Invalid IPv4 address {ip_str!r}.")
+        if not hasattr(self.backend, "_enum_hwnd_controls"):
+            self.backend.set_control_text(dlg_handle, ControlSpec(automation_id=str(ip_ctrl_id)), ip_str)
+            return True
+        ctrls = self.backend._enum_hwnd_controls(dlg_handle, visible_only=True)  # type: ignore[attr-defined]
+        octet_edits = sorted(
+            [c for c in ctrls if c.ctrl_id == ip_ctrl_id and c.class_name.lower() == "edit"],
+            key=lambda c: c.rect.left,
+        )
+        if len(octet_edits) == 4:
+            for ed, oct_val in zip(octet_edits, parts, strict=True):
+                self.backend._send_msg_timeout(ed.hwnd, 0x000C, 0, oct_val)  # type: ignore[attr-defined]
+            return True
+        ip_sys = next((c for c in ctrls if c.ctrl_id == ip_ctrl_id and "ipaddress" in c.class_name.lower()), None)
+        if ip_sys is not None:
+            # IPM_SETADDRESS = WM_USER + 101 = 0x0465, packed (b0<<24)|(b1<<16)|(b2<<8)|b3
+            packed = (int(parts[0]) << 24) | (int(parts[1]) << 16) | (int(parts[2]) << 8) | int(parts[3])
+            self.backend._send_msg_timeout(ip_sys.hwnd, 0x0465, 0, packed)  # type: ignore[attr-defined]
+            return True
+        return False
+
+    def create_project(
+        self,
+        project_name: str,
+        save_dir: str,
+        *,
+        panel_model: str = "EA9-T10CL",
+        orientation: str = "Landscape (Default)",
+        plc_protocol: str | int | None = "Do-more Ethernet (Built-in memory only)",
+        plc_ip: str | None = None,
+        plc_port: int | None = None,
+    ) -> dict[str, Any]:
+        """Atomically create a brand-new C-more EA9 `.eap9` project via Start a Project (40290) + optional Panel Manager IP setup."""
+        self.safety.check_write_allowed("cmore_create_project", target=f"{save_dir}\\{project_name}", is_live_panel_action=False)
+        clean_stem = Path(project_name).stem.strip()
+        if not clean_stem:
+            raise ValueError("project_name must not be empty.")
+        dest_dir = Path(save_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        expected_eap9 = dest_dir / f"{clean_stem}.eap9"
+        if expected_eap9.is_file():
+            self.safety.backup_file(str(expected_eap9), reason="pre_create_project_overwrite")
+
+        if self.backend.find_cmore_window() is None:
+            self.launch(wait_seconds=4.0, maximize=True)
+        main = self._require_main_window()
+        self._dismiss_dialogs(main, max_rounds=3)
+
+        self.backend.bring_to_foreground(main.handle)
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["file.start_project"])
+        dlg = self._wait_for_dialog(main, timeout=5.0)
+        if dlg is None:
+            raise UIAutomationError("Start a Project dialog (40290) did not appear.")
+
+        applied: list[str] = []
+        # Select 'Make a New Project' radio (cid=1206) if present
+        try:
+            self.backend.click_control(dlg.handle, ControlSpec(automation_id="1206"))
+            time.sleep(0.12)
+        except Exception:
+            pass
+
+        # Set Save Location (Edit 1240) and Project Name (Edit 1218)
+        if hasattr(self.backend, "_enum_hwnd_controls"):
+            ctrls = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
+            for cid, val, lbl in ((1240, str(dest_dir), "save_dir"), (1218, clean_stem, "project_name")):
+                ed = next((c for c in ctrls if c.ctrl_id == cid), None)
+                if ed:
+                    self.backend._send_msg_timeout(ed.hwnd, 0x000C, 0, val)  # type: ignore[attr-defined]
+                    applied.append(f"{lbl}:{val}")
+            cb_panel = next((c for c in ctrls if c.ctrl_id == 1233), None)
+            if cb_panel and self.backend._select_combo_hwnd_text(cb_panel.hwnd, panel_model.strip().upper()) >= 0:  # type: ignore[attr-defined]
+                applied.append(f"panel_model:{panel_model.strip().upper()}")
+            cb_ori = next((c for c in ctrls if c.ctrl_id == 1235), None)
+            if cb_ori and orientation:
+                if self.backend._select_combo_hwnd_text(cb_ori.hwnd, orientation) >= 0:  # type: ignore[attr-defined]
+                    applied.append(f"orientation:{orientation}")
+            proto_lbl = self._resolve_gui_protocol_label(plc_protocol)
+            if proto_lbl:
+                cb_brand = next((c for c in ctrls if c.ctrl_id == 1236), None)
+                if cb_brand:
+                    self.backend._select_combo_hwnd_text(cb_brand.hwnd, "[All]")  # type: ignore[attr-defined]
+                    time.sleep(0.12)
+                ctrls2 = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
+                cb_proto = next((c for c in ctrls2 if c.ctrl_id == 1234), None)
+                if cb_proto and self.backend._select_combo_hwnd_text(cb_proto.hwnd, proto_lbl) >= 0:  # type: ignore[attr-defined]
+                    applied.append(f"plc_protocol:{proto_lbl}")
+        else:
+            self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="1240"), str(dest_dir))
+            self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="1218"), clean_stem)
+            self.backend.select_combo(dlg.handle, ControlSpec(automation_id="1233"), item_text=panel_model)
+            applied.extend([f"save_dir:{dest_dir}", f"project_name:{clean_stem}", f"panel_model:{panel_model}"])
+
+        # Confirm OK on Start a Project and handle any 'Save changes to previous project?' ('No') / Overwrite ('Yes') prompts
+        self.backend.click_control(dlg.handle, ControlSpec(name="OK", control_type="Button"))
+        deadline = time.time() + 8.0
+        while time.time() < deadline:
+            time.sleep(0.20)
+            cur = self.backend.get_active_dialog(main.handle, main.pid)
+            if cur is None:
+                break
+            if cur.handle == dlg.handle:
+                continue
+            msg = (self.backend.read_dialog_message_text(cur.handle) or cur.title).lower()
+            if "save changes" in msg:
+                try:
+                    self.backend.click_control(cur.handle, ControlSpec(name="No", control_type="Button"))
+                    applied.append("previous_project_unsaved:No")
+                    continue
+                except Exception:
+                    pass
+            for bname in ("Yes", "OK"):
+                try:
+                    self.backend.click_control(cur.handle, ControlSpec(name=bname, control_type="Button"))
+                    applied.append(f"prompt:{bname}")
+                    break
+                except Exception:
+                    continue
+
+        time.sleep(0.5)
+        pm_res: dict[str, Any] | None = None
+        if plc_ip is not None or plc_port is not None:
+            pm_res = self.configure_panel_manager(plc_ip=plc_ip, plc_port=plc_port)
+
+        self.save_project(target_path=str(expected_eap9) if not expected_eap9.is_file() else None)
+        self.safety.record_audit("cmore_create_project", target=str(expected_eap9), details={"applied": applied})
+        return {
+            "ok": True,
+            "project_path": str(expected_eap9),
+            "applied": applied,
+            "panel_manager": pm_res,
+            "state": self.get_state(),
+        }
+
+    def configure_panel_manager(
+        self,
+        *,
+        panel_model: str | None = None,
+        start_screen: int | None = None,
+        screen_saver_minutes: int | None = None,
+        default_language: int | None = None,
+        device_name: str = "DEV001",
+        plc_protocol: str | int | None = None,
+        plc_ip: str | None = None,
+        plc_port: int | None = None,
+        poll_time_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Automate Setup -> Panel Manager (40404) for EA9 panel hardware settings and Ethernet/Serial DEV001 PLC IP/protocol."""
+        self.safety.check_write_allowed("cmore_configure_panel_manager", target="setup.panel_manager", is_live_panel_action=False)
+        main = self._require_main_window()
+        self.backend.bring_to_foreground(main.handle)
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["setup.panel_manager"])
+        dlg: WindowInfo | None = None
+        dl = time.time() + 5.0
+        while time.time() < dl:
+            cand = self.backend.get_active_dialog(main.handle, main.pid)
+            if cand is not None and (
+                "panel manager" in (cand.title or "").lower()
+                or not hasattr(self.backend, "_user32")
+            ):
+                dlg = cand
+                break
+            if cand is not None and cand.class_name == "#32770":
+                # Dismiss any lingering Save/Notice #32770 popup so Panel Manager can open
+                for bn in ("OK", "Yes"):
+                    try:
+                        self.backend.click_control(cand.handle, ControlSpec(name=bn, control_type="Button"))
+                        break
+                    except Exception:
+                        pass
+            time.sleep(0.15)
+        if dlg is None:
+            raise UIAutomationError("Panel Manager dialog (40404) did not appear.")
+
+        applied: list[str] = []
+
+        def _click_tree_item(substr: str) -> bool:
+            try:
+                ctrls = self.backend.inspect_controls(dlg.handle, max_depth=5, max_controls=140, control_type_filter="TreeItem")
+                ti = next((c for c in ctrls if substr.lower() in (c.get("name") or "").lower()), None)
+                if ti:
+                    self.backend.click_screen(int(ti["center_x"]), int(ti["center_y"]))
+                    time.sleep(0.20)
+                    return True
+            except Exception:
+                pass
+            return False
+
+        if any(v is not None for v in (panel_model, start_screen, screen_saver_minutes, default_language)):
+            self.backend.bring_to_foreground(dlg.handle)
+            _click_tree_item("Panel")
+            if panel_model:
+                if hasattr(self.backend, "_enum_hwnd_controls"):
+                    pmc = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
+                    cb1008 = next((c for c in pmc if c.ctrl_id == 1008), None)
+                    if cb1008:
+                        self.backend._select_combo_hwnd_text(cb1008.hwnd, panel_model.strip().upper())  # type: ignore[attr-defined]
+                else:
+                    self.backend.select_combo(dlg.handle, ControlSpec(automation_id="1008"), item_text=panel_model.strip().upper())
+                time.sleep(0.2)
+                cur = self.backend.get_active_dialog(main.handle, main.pid)
+                if cur and cur.handle != dlg.handle:
+                    for bn in ("Yes", "OK"):
+                        try:
+                            self.backend.click_control(cur.handle, ControlSpec(name=bn, control_type="Button"))
+                            break
+                        except Exception:
+                            pass
+                    time.sleep(0.2)
+                applied.append(f"panel_model:{panel_model.strip().upper()}")
+
+            def _set_pm_edit(cid: int, val_s: str) -> bool:
+                if hasattr(self.backend, "_enum_hwnd_controls"):
+                    pmc = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
+                    ed = next((c for c in pmc if c.ctrl_id == cid), None)
+                    if ed:
+                        self.backend._send_msg_timeout(ed.hwnd, 0x000C, 0, val_s)  # type: ignore[attr-defined]
+                        return True
+                try:
+                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id=str(cid)), val_s)
+                    return True
+                except Exception:
+                    return False
+
+            if start_screen is not None and _set_pm_edit(8260, str(int(start_screen))):
+                applied.append(f"start_screen:{int(start_screen)}")
+            if screen_saver_minutes is not None and _set_pm_edit(8263, str(int(screen_saver_minutes))):
+                applied.append(f"screen_saver_minutes:{int(screen_saver_minutes)}")
+            if default_language is not None and _set_pm_edit(8265, str(int(default_language))):
+                applied.append(f"default_language:{int(default_language)}")
+
+        if any(v is not None for v in (plc_protocol, plc_ip, plc_port, poll_time_ms)):
+            if not _click_tree_item(device_name):
+                _click_tree_item("Ethernet")
+                _click_tree_item(device_name)
+            proto_lbl = self._resolve_gui_protocol_label(plc_protocol)
+            if proto_lbl:
+                if hasattr(self.backend, "_enum_hwnd_controls"):
+                    pmc = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
+                    cb1011 = next((c for c in pmc if c.ctrl_id == 1011), None)
+                    if cb1011 and self.backend._select_combo_hwnd_text(cb1011.hwnd, proto_lbl) >= 0:  # type: ignore[attr-defined]
+                        applied.append(f"plc_protocol:{proto_lbl}")
+                else:
+                    self.backend.select_combo(dlg.handle, ControlSpec(automation_id="1011"), item_text=proto_lbl)
+                    applied.append(f"plc_protocol:{proto_lbl}")
+                time.sleep(0.25)
+                cur = self.backend.get_active_dialog(main.handle, main.pid)
+                if cur and cur.handle != dlg.handle:
+                    for bn in ("Yes", "OK"):
+                        try:
+                            self.backend.click_control(cur.handle, ControlSpec(name=bn, control_type="Button"))
+                            break
+                        except Exception:
+                            pass
+                    time.sleep(0.20)
+            if plc_ip is not None:
+                if self._set_win32_ip_control(dlg.handle, 8153, plc_ip):
+                    applied.append(f"plc_ip:{plc_ip}")
+            if plc_port is not None:
+                if hasattr(self.backend, "_enum_hwnd_controls"):
+                    pmc = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
+                    ed_port = next((c for c in pmc if c.ctrl_id == 6025), None)
+                    if ed_port:
+                        self.backend._send_msg_timeout(ed_port.hwnd, 0x000C, 0, str(int(plc_port)))  # type: ignore[attr-defined]
+                        applied.append(f"plc_port:{int(plc_port)}")
+                else:
+                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="6025"), str(int(plc_port)))
+                    applied.append(f"plc_port:{int(plc_port)}")
+            if poll_time_ms is not None:
+                if hasattr(self.backend, "_enum_hwnd_controls"):
+                    pmc = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
+                    ed_poll = next((c for c in pmc if c.ctrl_id == 6029), None)
+                    if ed_poll:
+                        self.backend._send_msg_timeout(ed_poll.hwnd, 0x000C, 0, str(int(poll_time_ms)))  # type: ignore[attr-defined]
+                        applied.append(f"poll_time_ms:{int(poll_time_ms)}")
+
+        # Click OK (cid=8093) on Panel Manager and confirm any protocol-change notice
+        try:
+            self.backend.click_control(dlg.handle, ControlSpec(automation_id="8093"))
+        except Exception:
+            self.backend.click_control(dlg.handle, ControlSpec(name="OK", control_type="Button"))
+        time.sleep(0.35)
+        dismissed = self._dismiss_dialogs(main, max_rounds=4)
+        self.safety.record_audit("cmore_configure_panel_manager", target=device_name, details={"applied": applied})
+        return {"ok": True, "applied": applied, "dismissed_dialogs": dismissed, "state": self.get_state()}
+
+    # -------------------------------------------------------------------------
+    # Generic WinForms Database Export / Import Helper (.XLS & Screen Images)
+    # -------------------------------------------------------------------------
+
+    def _run_winforms_folder_stem_export(
+        self,
+        command_key: str,
+        output_path: str,
+        *,
+        radio_label: str | None = None,
+        expected_globs: list[str] | None = None,
+        checkbox_options: dict[str, bool] | None = None,
+    ) -> dict[str, Any]:
+        """Automate EA9 v6.8's WinForms folder+filename export dialogs (40439 Event, 40372 Message, 40374 Addr, 40376 Lang, 40296 Images)."""
+        main = self._require_main_window()
+        out_p = Path(output_path)
+        folder = out_p if out_p.suffix == "" else out_p.parent
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = out_p.name if out_p.suffix == "" else out_p.stem
+
+        # Remove stale pre-existing .XLS export files for this stem so polling never returns a stale artifact
+        if out_p.suffix.lower() == ".xls":
+            for stale in (
+                out_p,
+                folder / f"{stem}.XLS",
+                folder / f"{stem}.xls",
+                folder / f"(Mail){stem}.XLS",
+                folder / f"(FTP){stem}.XLS",
+            ):
+                if stale.is_file():
+                    try:
+                        stale.unlink()
+                    except OSError:
+                        pass
+        export_started_at = time.time() - 0.5
+
+        self.backend.bring_to_foreground(main.handle)
+        self._dismiss_dialogs(main, max_rounds=3)
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS[command_key])
+        dlg: WindowInfo | None = None
+        dl_exp = time.time() + 5.0
+        while time.time() < dl_exp:
+            cand = self.backend.get_active_dialog(main.handle, main.pid)
+            if cand is not None:
+                if "export" in (cand.title or "").lower() or not hasattr(self.backend, "_user32"):
+                    dlg = cand
+                    break
+                # Dismiss any stale #32770 or residual editor dialog so Export can open
+                self.backend.close_window(cand.handle)
+            time.sleep(0.15)
+        if dlg is None:
+            raise UIAutomationError(f"Export dialog for {command_key} did not appear.")
+        dlg_h = dlg.handle
+
+        if hasattr(self.backend, "_enum_hwnd_controls"):
+            from pywinauto.keyboard import send_keys as pwa_send_keys
+
+            ctrls = self.backend._enum_hwnd_controls(dlg_h, visible_only=True)  # type: ignore[attr-defined]
+            edits = sorted(
+                [c for c in ctrls if ".edit." in c.class_name.lower() or c.class_name.lower() == "edit"],
+                key=lambda c: c.rect.top,
+            )
+            if len(edits) >= 2:
+                for ed, val in ((edits[0], str(folder)), (edits[1], stem)):
+                    self.backend._send_msg_timeout(ed.hwnd, 0x000C, 0, val)  # type: ignore[attr-defined]
+                    self.backend.click_screen((ed.rect.left + ed.rect.right) // 2, (ed.rect.top + ed.rect.bottom) // 2)
+                    time.sleep(0.035)
+                    pwa_send_keys("{END}{SPACE}{BACKSPACE}", pause=0.01)
+            if radio_label:
+                rb = next(
+                    (
+                        c
+                        for c in ctrls
+                        if ".button." in c.class_name.lower() and radio_label.lower() in c.text.strip().lower()
+                    ),
+                    None,
+                )
+                if rb:
+                    self.backend.click_screen((rb.rect.left + rb.rect.right) // 2, (rb.rect.top + rb.rect.bottom) // 2)
+                    time.sleep(0.08)
+            if checkbox_options:
+                for sub_lbl, want_val in checkbox_options.items():
+                    cb = next(
+                        (
+                            c
+                            for c in ctrls
+                            if ".button." in c.class_name.lower() and sub_lbl.lower() in c.text.strip().lower()
+                        ),
+                        None,
+                    )
+                    if cb:
+                        self.backend._set_checkbox_hwnd(cb.hwnd, want_val)  # type: ignore[attr-defined]
+            exp_btn = next(
+                (c for c in ctrls if ".button." in c.class_name.lower() and c.text.strip().lower() == "export"),
+                None,
+            )
+            if exp_btn:
+                self.backend.click_screen(
+                    (exp_btn.rect.left + exp_btn.rect.right) // 2,
+                    (exp_btn.rect.top + exp_btn.rect.bottom) // 2,
+                )
+            else:
+                self.backend.click_control(dlg_h, ControlSpec(name="Export", control_type="Button"))
+        else:
+            self.backend.click_control(dlg_h, ControlSpec(name="Export", control_type="Button"))
+
+        globs = expected_globs or [f"{stem}.XLS", f"{stem}.xls", f"*{stem}*.XLS", f"*{stem}*.xls"]
+        found_files: list[Path] = []
+        dismissed: list[str] = []
+        deadline = time.time() + 7.5
+        while time.time() < deadline:
+            time.sleep(0.20)
+            cur = self.backend.get_active_dialog(main.handle, main.pid)
+            if cur is not None and cur.class_name == "#32770" and cur.handle != dlg_h:
+                msg_txt = self.backend.read_dialog_message_text(cur.handle)
+                for bname in ("Yes", "OK"):
+                    try:
+                        self.backend.click_control(cur.handle, ControlSpec(name=bname, control_type="Button"))
+                        dismissed.append(f"{cur.title}:{bname}({msg_txt[:60]})")
+                        break
+                    except Exception:
+                        continue
+            for pat in globs:
+                for m_file in sorted(folder.glob(pat)):
+                    if m_file.exists() and m_file not in found_files:
+                        try:
+                            if m_file.is_file() and m_file.stat().st_mtime < export_started_at:
+                                continue
+                        except OSError:
+                            pass
+                        found_files.append(m_file)
+            if found_files:
+                break
+
+        time.sleep(0.20)
+        dismissed.extend(self._dismiss_dialogs(main, max_rounds=4))
+        cur_after = self.backend.get_active_dialog(main.handle, main.pid)
+        if cur_after is not None and cur_after.handle == dlg_h:
+            self.backend.close_window(dlg_h)
+            time.sleep(0.20)
+
+        return {
+            "ok": len(found_files) > 0,
+            "folder": str(folder),
+            "stem": stem,
+            "files": [str(f) for f in found_files],
+            "dismissed_dialogs": dismissed,
+        }
+
+    def _run_two_step_xls_import(
+        self,
+        command_key: str,
+        xls_path: str,
+        *,
+        radio_aid: str | None = None,
+        contain_header_row: bool | None = True,
+        overwrite: bool | None = True,
+    ) -> dict[str, Any]:
+        """Automate EA9 v6.8's two-step `.XLS` Import (#32770 Open -> WinForms Import dialog -> Import button)."""
+        p = Path(xls_path)
+        if not p.is_file():
+            raise FileNotFoundError(f"Import .XLS file not found: {xls_path}")
+        main = self._require_main_window()
+        self.backend.bring_to_foreground(main.handle)
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS[command_key])
+        odlg = self._wait_for_dialog(main, timeout=5.0)
+        if odlg is None:
+            raise UIAutomationError(f"Open file dialog for {command_key} did not appear.")
+
+        steps: list[str] = []
+        if odlg.class_name == "#32770" or "open" in odlg.title.lower():
+            open_h = odlg.handle
+            self.backend.complete_file_dialog(open_h, str(p), mode="open")
+            steps.append("completed_open_file_dialog")
+            idlg: WindowInfo | None = None
+            dl = time.time() + 5.0
+            while time.time() < dl:
+                time.sleep(0.15)
+                cand = self.backend.get_active_dialog(main.handle, main.pid)
+                if cand is not None and cand.handle != open_h:
+                    idlg = cand
+                    break
+        else:
+            idlg = odlg
+
+        if idlg is None:
+            return {"ok": True, "xls_path": str(p), "steps": steps, "state": self.get_state()}
+
+        if idlg.class_name == "#32770" and "error" in idlg.title.lower():
+            err_msg = self.backend.read_dialog_message_text(idlg.handle) or idlg.title
+            self._dismiss_dialogs(main, max_rounds=3)
+            return {"ok": False, "error": err_msg, "xls_path": str(p), "steps": steps}
+
+        if radio_aid:
+            try:
+                self.backend.click_control(idlg.handle, ControlSpec(automation_id=radio_aid))
+                steps.append(f"radio:{radio_aid}")
+                time.sleep(0.08)
+            except Exception:
+                pass
+
+        if hasattr(self.backend, "_enum_hwnd_controls"):
+            ictrls = self.backend._enum_hwnd_controls(idlg.handle, visible_only=True)  # type: ignore[attr-defined]
+            if contain_header_row is not None:
+                cb_hdr = next(
+                    (c for c in ictrls if ".button." in c.class_name.lower() and "header" in c.text.lower()),
+                    None,
+                )
+                if cb_hdr:
+                    self.backend._set_checkbox_hwnd(cb_hdr.hwnd, contain_header_row)  # type: ignore[attr-defined]
+                    steps.append(f"header_row:{contain_header_row}")
+            if overwrite is not None:
+                cb_ov = next(
+                    (c for c in ictrls if ".button." in c.class_name.lower() and "overwrite" in c.text.lower()),
+                    None,
+                )
+                if cb_ov:
+                    self.backend._set_checkbox_hwnd(cb_ov.hwnd, overwrite)  # type: ignore[attr-defined]
+                    steps.append(f"overwrite:{overwrite}")
+            imp_b = next(
+                (c for c in ictrls if ".button." in c.class_name.lower() and c.text.strip().lower() == "import"),
+                None,
+            )
+            if imp_b:
+                self.backend.bring_to_foreground(idlg.handle)
+                self.backend.click_screen(
+                    (imp_b.rect.left + imp_b.rect.right) // 2,
+                    (imp_b.rect.top + imp_b.rect.bottom) // 2,
+                )
+                steps.append("clicked_import")
+            else:
+                self.backend.click_control(idlg.handle, ControlSpec(name="Import", control_type="Button"))
+                steps.append("clicked_import")
+        else:
+            self.backend.click_control(idlg.handle, ControlSpec(name="Import", control_type="Button"))
+            steps.append("clicked_import")
+
+        time.sleep(0.85)
+        post = self.backend.get_active_dialog(main.handle, main.pid)
+        log_view_text = ""
+        if post is not None and "log view" in (post.title or "").lower():
+            try:
+                w_lv = self.backend._window_from_handle(post.handle)  # type: ignore[attr-defined]
+                for d in w_lv.descendants():
+                    if str(d.element_info.automation_id or "") == "textBox_Log":
+                        try:
+                            log_view_text = str(d.iface_value.CurrentValue or "").strip()
+                        except Exception:
+                            log_view_text = str(d.window_text() or "").strip()
+                        break
+            except Exception:
+                pass
+            if log_view_text:
+                self._dismiss_dialogs(main, max_rounds=5)
+                return {
+                    "ok": False,
+                    "error": f"{post.title}: {log_view_text}",
+                    "xls_path": str(p),
+                    "steps": steps,
+                }
+        if post is not None and (
+            "error" in post.title.lower()
+            or "error" in (self.backend.read_dialog_message_text(post.handle) or "").lower()
+        ):
+            err_txt = self.backend.read_dialog_message_text(post.handle) or post.title
+            self._dismiss_dialogs(main, max_rounds=4)
+            return {"ok": False, "error": err_txt, "xls_path": str(p), "steps": steps}
+
+        dismissed = self._dismiss_dialogs(main, max_rounds=5)
+        steps.extend([f"dismissed:{d}" for d in dismissed])
+        return {"ok": True, "xls_path": str(p), "steps": steps, "state": self.get_state()}
+
+    def export_event_manager(self, output_xls_path: str, *, mode: str = "simple") -> dict[str, Any]:
+        """Export Event Manager Database to `.XLS` (`mode='simple'` -> `Simple(Alarm)` or `mode='all'` -> `All`)."""
+        radio = "Simple(Alarm)" if mode.strip().lower() == "simple" else "All"
+        res = self._run_winforms_folder_stem_export(
+            "file.export.event_manager",
+            output_xls_path,
+            radio_label=radio,
+        )
+        exported = res["files"][0] if res["files"] else None
+        parsed = parse_event_xls(exported) if exported else {"count": 0, "events": []}
+        self.safety.record_audit("cmore_export_event_manager", target=str(exported or output_xls_path))
+        return {
+            "ok": res["ok"],
+            "mode": mode.strip().lower(),
+            "exported_path": exported,
+            "event_count": parsed.get("count", 0),
+            "events_preview": parsed.get("events", [])[:20],
+            "dismissed_dialogs": res["dismissed_dialogs"],
+        }
+
+    def import_event_manager(
+        self,
+        xls_path: str,
+        *,
+        mode: str = "simple",
+        overwrite: bool = True,
+    ) -> dict[str, Any]:
+        """Import a binary `.XLS` Event Manager Database (`mode='simple'` or `'all'`) into the active EA9 project."""
+        self.safety.check_write_allowed("cmore_import_event_manager", target=xls_path, is_live_panel_action=False)
+        radio_aid = "radioButton_Action_Simple" if mode.strip().lower() == "simple" else "radioButton_Action_All"
+        res = self._run_two_step_xls_import(
+            "file.import.event_manager",
+            xls_path,
+            radio_aid=radio_aid,
+            contain_header_row=None,
+            overwrite=overwrite,
+        )
+        self.safety.record_audit("cmore_import_event_manager", target=xls_path, details={"ok": res.get("ok")})
+        return res
+
+    def export_message_database(self, output_xls_path: str) -> dict[str, Any]:
+        """Export Message Database to `.XLS` (`sheet='Message'`) via EA9 WinForms Export Message Database (40372)."""
+        res = self._run_winforms_folder_stem_export("file.export.message_database", output_xls_path)
+        exported = res["files"][0] if res["files"] else None
+        parsed = parse_message_xls(exported) if exported else {"count": 0, "messages": []}
+        self.safety.record_audit("cmore_export_message_database", target=str(exported or output_xls_path))
+        return {
+            "ok": res["ok"],
+            "exported_path": exported,
+            "message_count": parsed.get("count", 0),
+            "messages_preview": parsed.get("messages", [])[:25],
+            "dismissed_dialogs": res["dismissed_dialogs"],
+        }
+
+    def import_message_database(
+        self,
+        xls_path: str,
+        *,
+        contain_header_row: bool = True,
+        overwrite: bool = True,
+    ) -> dict[str, Any]:
+        """Import a binary `.XLS` Message Database into the active EA9 project (40298)."""
+        self.safety.check_write_allowed("cmore_import_message_database", target=xls_path, is_live_panel_action=False)
+        res = self._run_two_step_xls_import(
+            "file.import.message_database",
+            xls_path,
+            contain_header_row=contain_header_row,
+            overwrite=overwrite,
+        )
+        self.safety.record_audit("cmore_import_message_database", target=xls_path, details={"ok": res.get("ok")})
+        return res
+
+    def export_address_book(self, output_xls_path: str) -> dict[str, Any]:
+        """Export E-mail (`(Mail)<stem>.XLS`) and FTP (`(FTP)<stem>.XLS`) Address Books via 40374."""
+        stem = Path(output_xls_path).stem
+        res = self._run_winforms_folder_stem_export(
+            "file.export.address_book",
+            output_xls_path,
+            expected_globs=[f"(Mail){stem}.XLS", f"(FTP){stem}.XLS", f"*{stem}*.XLS"],
+        )
+        books = [parse_address_book_xls(f) for f in res["files"]]
+        self.safety.record_audit("cmore_export_address_book", target=output_xls_path)
+        return {
+            "ok": True,
+            "files": res["files"],
+            "books": books,
+            "note": "C-more EA9 only writes Address Book .XLS files when >=1 E-mail or FTP address exists in the project."
+            if not res["files"]
+            else None,
+            "dismissed_dialogs": res["dismissed_dialogs"],
+        }
+
+    def import_address_book(self, xls_path: str, *, contain_header_row: bool = True) -> dict[str, Any]:
+        """Import a MailAddrBook or FTPAddrBook `.XLS` into the active EA9 project (40367)."""
+        self.safety.check_write_allowed("cmore_import_address_book", target=xls_path, is_live_panel_action=False)
+        res = self._run_two_step_xls_import(
+            "file.import.address_book",
+            xls_path,
+            contain_header_row=contain_header_row,
+            overwrite=None,
+        )
+        self.safety.record_audit("cmore_import_address_book", target=xls_path, details={"ok": res.get("ok")})
+        return res
+
+    def export_language_edit(self, output_xls_path: str) -> dict[str, Any]:
+        """Export Multi-Language `Language Edit` `.XLS` (`sheet='Lang'`, `Language1..Language9`) via 40376."""
+        res = self._run_winforms_folder_stem_export("file.export.language_edit", output_xls_path)
+        exported = res["files"][0] if res["files"] else None
+        parsed = parse_language_xls(exported) if exported else {"count": 0, "records": []}
+        self.safety.record_audit("cmore_export_language_edit", target=str(exported or output_xls_path))
+        return {
+            "ok": res["ok"],
+            "exported_path": exported,
+            "record_count": parsed.get("count", 0),
+            "records_preview": parsed.get("records", [])[:20],
+            "dismissed_dialogs": res["dismissed_dialogs"],
+        }
+
+    def import_language_edit(self, xls_path: str, *, contain_header_row: bool = True) -> dict[str, Any]:
+        """Import an updated `Language Edit` `.XLS` (`sheet='Lang'`) back into the active EA9 project (40369)."""
+        self.safety.check_write_allowed("cmore_import_language_edit", target=xls_path, is_live_panel_action=False)
+        res = self._run_two_step_xls_import(
+            "file.import.language_edit",
+            xls_path,
+            contain_header_row=contain_header_row,
+            overwrite=None,
+        )
+        self.safety.record_audit("cmore_import_language_edit", target=xls_path, details={"ok": res.get("ok")})
+        return res
+
+    # -------------------------------------------------------------------------
+    # Recipe Database Live Export / Import (40401 Recipe Database)
+    # -------------------------------------------------------------------------
+
+    def export_recipe_sheet(self, sheet_name: str, output_csv_path: str) -> dict[str, Any]:
+        """Export a named Recipe Sheet from EA9's Recipe Database (40401) to a UTF-16 `.csv` file."""
+        main = self._require_main_window()
+        out_p = Path(output_csv_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        stem = out_p.stem
+
+        self.backend.bring_to_foreground(main.handle)
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["database.recipe"])
+        rd = self._wait_for_dialog(main, timeout=5.0)
+        if rd is None:
+            raise UIAutomationError("Recipe Database dialog (40401) did not appear.")
+
+        try:
+            items = self.backend.inspect_controls(rd.handle, max_depth=4, max_controls=80, control_type_filter="ListItem")
+            needle = sheet_name.strip().lower()
+            target = next((it for it in items if (it.get("name") or "").strip().lower() == needle), None) or (
+                items[0] if items and not needle else None
+            )
+            if target is None:
+                avail = [it.get("name") for it in items]
+                self.backend.close_window(rd.handle)
+                time.sleep(0.2)
+                return {"ok": False, "error": f"Recipe sheet {sheet_name!r} not found.", "available_sheets": avail}
+
+            self.backend.click_screen(int(target["center_x"]), int(target["center_y"]))
+            time.sleep(0.15)
+            self.backend.click_control(rd.handle, ControlSpec(automation_id="button_Export"))
+            time.sleep(0.40)
+
+            edlg = self.backend.get_active_dialog(main.handle, main.pid)
+            if edlg and edlg.handle != rd.handle:
+                self.backend.set_control_text(edlg.handle, ControlSpec(automation_id="textBox_Path"), str(out_p.parent))
+                self.backend.set_control_text(edlg.handle, ControlSpec(automation_id="textBox_FileName"), stem)
+                self.backend.click_control(edlg.handle, ControlSpec(automation_id="button_Export"))
+                time.sleep(0.75)
+                for _ in range(4):
+                    cur = self.backend.get_active_dialog(main.handle, main.pid)
+                    if cur and cur.class_name == "#32770":
+                        for bn in ("Yes", "OK"):
+                            try:
+                                self.backend.click_control(cur.handle, ControlSpec(name=bn, control_type="Button"))
+                                break
+                            except Exception:
+                                pass
+                        time.sleep(0.2)
+        finally:
+            self.backend.close_window(rd.handle)
+            time.sleep(0.25)
+            self._dismiss_dialogs(main, max_rounds=3)
+
+        actual = next(
+            (c for c in (out_p.parent / f"{stem}.csv", out_p.parent / f"{stem}.CSV") if c.is_file()),
+            None,
+        )
+        parsed = parse_recipe_csv(actual) if actual else {"columns": [], "rows": [], "row_count": 0}
+        self.safety.record_audit("cmore_export_recipe_sheet", target=str(actual or out_p))
+        return {
+            "ok": actual is not None,
+            "sheet_name": sheet_name,
+            "exported_path": str(actual) if actual else None,
+            "recipe": parsed,
+        }
+
+    def import_recipe_sheet(self, csv_path: str, *, sheet_name: str | None = None) -> dict[str, Any]:
+        """Import a UTF-16 Recipe Sheet `.csv` into EA9's Recipe Database (40401 -> `button_Import`)."""
+        self.safety.check_write_allowed("cmore_import_recipe_sheet", target=csv_path, is_live_panel_action=False)
+        p = Path(csv_path)
+        if not p.is_file():
+            raise FileNotFoundError(f"Recipe CSV file not found: {csv_path}")
+
+        # If user passed a sheet_name different from filename stem, stage a matching copy so EA9 names the sheet cleanly
+        import_file = p
+        temp_copy: Path | None = None
+        if sheet_name and sheet_name.strip() and sheet_name.strip().lower() != p.stem.lower():
+            temp_copy = p.parent / f"{sheet_name.strip()}.csv"
+            temp_copy.write_bytes(p.read_bytes())
+            import_file = temp_copy
+
+        main = self._require_main_window()
+        self.backend.bring_to_foreground(main.handle)
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["database.recipe"])
+        rd = self._wait_for_dialog(main, timeout=5.0)
+        if rd is None:
+            raise UIAutomationError("Recipe Database dialog (40401) did not appear.")
+
+        steps: list[str] = []
+        sheets_after: list[str] = []
+        try:
+            self.backend.click_control(rd.handle, ControlSpec(automation_id="button_Import"))
+            time.sleep(0.45)
+            idlg = self.backend.get_active_dialog(main.handle, main.pid)
+            if idlg and idlg.handle != rd.handle:
+                if idlg.class_name == "#32770":
+                    self.backend.complete_file_dialog(idlg.handle, str(import_file), mode="open")
+                    steps.append("completed_open_file_dialog")
+                    time.sleep(0.55)
+                idlg2 = self.backend.get_active_dialog(main.handle, main.pid)
+                if idlg2 and idlg2.handle != rd.handle:
+                    if idlg2.class_name == "#32770":
+                        for bn in ("Yes", "OK"):
+                            try:
+                                self.backend.click_control(idlg2.handle, ControlSpec(name=bn, control_type="Button"))
+                                steps.append(f"confirmed:{bn}")
+                                break
+                            except Exception:
+                                pass
+                    else:
+                        try:
+                            if sheet_name:
+                                self.backend.set_control_text(
+                                    idlg2.handle, ControlSpec(control_type="Edit", found_index=0), sheet_name.strip()
+                                )
+                        except Exception:
+                            pass
+                        for bn in ("Import", "OK"):
+                            try:
+                                self.backend.click_control(idlg2.handle, ControlSpec(name=bn, control_type="Button"))
+                                steps.append(f"clicked:{bn}")
+                                break
+                            except Exception:
+                                pass
+                    time.sleep(0.5)
+                    for _ in range(3):
+                        cur = self.backend.get_active_dialog(main.handle, main.pid)
+                        if cur and cur.handle != rd.handle and cur.class_name == "#32770":
+                            for bn in ("Yes", "OK"):
+                                try:
+                                    self.backend.click_control(cur.handle, ControlSpec(name=bn, control_type="Button"))
+                                    steps.append(f"popup:{bn}")
+                                    break
+                                except Exception:
+                                    pass
+                            time.sleep(0.25)
+            items = self.backend.inspect_controls(rd.handle, max_depth=4, max_controls=80, control_type_filter="ListItem")
+            sheets_after = [str(it.get("name") or "") for it in items]
+            # If EA9 opened 'Recipe Sheet - <Name>' editor after Import, click 'Save to Project' so it commits into Recipe Database!
+            cur_ed = self.backend.get_active_dialog(main.handle, main.pid)
+            if cur_ed and "recipe sheet" in (cur_ed.title or "").lower() and cur_ed.handle != rd.handle:
+                try:
+                    self.backend.click_control(cur_ed.handle, ControlSpec(name="Save to Project", control_type="Button"))
+                    steps.append("saved_recipe_sheet_to_project")
+                    time.sleep(0.35)
+                except Exception:
+                    pass
+                self.backend.close_window(cur_ed.handle)
+                time.sleep(0.25)
+                for _ in range(2):
+                    pop = self.backend.get_active_dialog(main.handle, main.pid)
+                    if pop and pop.handle != rd.handle and pop.class_name == "#32770":
+                        for bn in ("Yes", "OK"):
+                            try:
+                                self.backend.click_control(pop.handle, ControlSpec(name=bn, control_type="Button"))
+                                break
+                            except Exception:
+                                pass
+                        time.sleep(0.2)
+                items = self.backend.inspect_controls(rd.handle, max_depth=4, max_controls=80, control_type_filter="ListItem")
+                sheets_after = [str(it.get("name") or "") for it in items]
+        finally:
+            self.backend.close_window(rd.handle)
+            time.sleep(0.25)
+            self._dismiss_dialogs(main, max_rounds=3)
+            if temp_copy and temp_copy.is_file():
+                try:
+                    temp_copy.unlink()
+                except Exception:
+                    pass
+
+        self.safety.record_audit("cmore_import_recipe_sheet", target=str(p), details={"sheets": sheets_after})
+        return {"ok": True, "csv_path": str(p), "steps": steps, "recipe_sheets": sheets_after}
+
+    # -------------------------------------------------------------------------
+    # Screen Inventory & Existing-Object CRUD (Tier 1 #3)
+    # -------------------------------------------------------------------------
+
+    def list_screens(self) -> dict[str, Any]:
+        """List all screens in the active C-more EA9 project from Navigation (`SysListView32` `aid=105`)."""
+        main = self._require_main_window()
+        screens = (
+            self.backend.list_navigation_screens(main.handle, main.pid)  # type: ignore[attr-defined]
+            if hasattr(self.backend, "list_navigation_screens")
+            else []
+        )
+        parsed = parse_cmore_window_title(main.title)
+        return {
+            "ok": True,
+            "active_screen": parsed.get("screen_number"),
+            "active_screen_name": parsed.get("screen_name"),
+            "count": len(screens),
+            "screens": screens,
+        }
+
+    def manage_screen(
+        self,
+        action: str,
+        *,
+        screen_number: int | None = None,
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        """Create, duplicate, delete, copy, or paste an HMI screen atomically (`action='new'|'duplicate'|'delete'|'copy'|'paste'`)."""
+        act = action.strip().lower()
+        if act not in ("new", "duplicate", "delete", "copy", "paste"):
+            raise ValueError(f"Unsupported screen action {action!r}. Valid: new, duplicate, delete, copy, paste.")
+        self.safety.check_write_allowed("cmore_manage_screen", target=f"{act}:{screen_number}", is_live_panel_action=False)
+        main = self._require_main_window()
+
+        if screen_number is not None and act in ("duplicate", "delete", "copy"):
+            self.switch_screen(screen_number)
+
+        cmd_map = {
+            "new": "screen.new",
+            "duplicate": "screen.duplicate",
+            "delete": "screen.delete",
+            "copy": "screen.copy",
+            "paste": "screen.paste",
+        }
+        self.backend.bring_to_foreground(main.handle)
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS[cmd_map[act]])
+        time.sleep(0.35)
+
+        dlg = self.backend.get_active_dialog(main.handle, main.pid)
+        if dlg is not None:
+            if act in ("new", "duplicate", "paste"):
+                if name:
+                    placed_nm = False
+                    if hasattr(self.backend, "_enum_hwnd_controls"):
+                        nctrls = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
+                        ed_1312 = next((c for c in nctrls if c.ctrl_id == 1312), None)
+                        if ed_1312:
+                            self.backend._send_msg_timeout(ed_1312.hwnd, 0x000C, 0, name)  # type: ignore[attr-defined]
+                            placed_nm = True
+                    if not placed_nm:
+                        try:
+                            self.backend.set_control_text(
+                                dlg.handle, ControlSpec(automation_id="1312", control_type="Edit"), name
+                            )
+                        except Exception:
+                            pass
+                self._confirm_dialog_ok_and_wait_closed(main, dlg.handle)
+            elif act == "delete":
+                # EA9 v6.81 Delete Screen (40219) opens a modal with SysListView32 (aid=104), Button 'Delete' (aid=1), and Button 'Close' (aid=2).
+                del_target_num = screen_number
+                if del_target_num is None:
+                    del_target_num = parse_cmore_window_title(main.title).get("screen_number")
+
+                if "delete screen" in (dlg.title or "").lower():
+                    lv_hwnd = 0
+                    if hasattr(self.backend, "_enum_hwnd_controls"):
+                        dctrls = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
+                        lv_c = next((c for c in dctrls if c.ctrl_id == 104 or c.class_name == "SysListView32"), None)
+                        if lv_c is not None:
+                            lv_hwnd = lv_c.hwnd
+                    if lv_hwnd and del_target_num is not None:
+                        item_info = self.backend.ensure_listview_item_visible(
+                            lv_hwnd,
+                            name=str(int(del_target_num)),
+                        )
+                        if item_info is not None:
+                            self.backend.bring_to_foreground(dlg.handle)
+                            self.backend.click_screen(int(item_info["center_x"]), int(item_info["center_y"]))
+                            time.sleep(0.12)
+                    try:
+                        self.backend.click_control(dlg.handle, ControlSpec(name="Delete", control_type="Button"))
+                    except Exception:
+                        try:
+                            self.backend.click_control(dlg.handle, ControlSpec(automation_id="1", control_type="Button"))
+                        except Exception:
+                            pass
+                    time.sleep(0.25)
+                    confirm_dlg = self.backend.get_active_dialog(main.handle, main.pid)
+                    if confirm_dlg is not None and confirm_dlg.handle != dlg.handle:
+                        for bn in ("Yes", "OK"):
+                            try:
+                                self.backend.click_control(confirm_dlg.handle, ControlSpec(name=bn, control_type="Button"))
+                                break
+                            except Exception:
+                                pass
+                        time.sleep(0.25)
+                    cur_del = self.backend.get_active_dialog(main.handle, main.pid)
+                    if cur_del is not None and cur_del.handle == dlg.handle:
+                        try:
+                            self.backend.click_control(dlg.handle, ControlSpec(name="Close", control_type="Button"))
+                        except Exception:
+                            self.backend.close_window(dlg.handle)
+                        time.sleep(0.20)
+                else:
+                    for bn in ("Yes", "OK"):
+                        try:
+                            self.backend.click_control(dlg.handle, ControlSpec(name=bn, control_type="Button"))
+                            break
+                        except Exception:
+                            pass
+                    time.sleep(0.3)
+        self._dismiss_dialogs(main, max_rounds=3)
+        self.safety.record_audit("cmore_manage_screen", target=f"{act}:{screen_number or 'active'}")
+        return {"ok": True, "action": act, **self.list_screens()}
+
+    def list_screen_objects(self, screen_number: int | None = None) -> dict[str, Any]:
+        """List all existing HMI objects on a screen via EA9's docked `Property List` (`aid=661`) object dropdown."""
+        main = self._require_main_window()
+        if screen_number is not None:
+            self.switch_screen(screen_number)
+            main = self._require_main_window()
+        items = (
+            self.backend.list_property_list_objects(main.handle, main.pid)  # type: ignore[attr-defined]
+            if hasattr(self.backend, "list_property_list_objects")
+            else []
+        )
+        objs = [it for it in items if not it.get("is_screen")]
+        screen_entry = next((it for it in items if it.get("is_screen")), None)
+        return {
+            "ok": True,
+            "screen": screen_entry,
+            "count": len(objs),
+            "objects": objs,
+        }
+
+    def modify_screen_object(
+        self,
+        object_name: str,
+        *,
+        screen_number: int | None = None,
+        action: str = "select",
+        x: int | None = None,
+        y: int | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        properties: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Select an existing object by name (`PushButton1`, etc.) and resize/move, edit properties, delete, lock/unlock, hide/show, or reorder it."""
+        act = action.strip().lower()
+        valid_acts = {
+            "select",
+            "resize",
+            "move",
+            "edit",
+            "delete",
+            "duplicate",
+            "lock",
+            "unlock",
+            "hide",
+            "show",
+            "bring_to_front",
+            "send_to_back",
+        }
+        if act not in valid_acts:
+            raise ValueError(f"Unsupported object action {action!r}. Valid: {', '.join(sorted(valid_acts))}.")
+        if act != "select":
+            self.safety.check_write_allowed("cmore_modify_screen_object", target=f"{act}:{object_name}", is_live_panel_action=False)
+
+        main = self._require_main_window()
+        if screen_number is not None:
+            self.switch_screen(screen_number)
+            main = self._require_main_window()
+
+        if not hasattr(self.backend, "select_property_list_object"):
+            raise UIAutomationError("Backend does not support Property List object selection.")
+
+        sel_res = self.backend.select_property_list_object(main.handle, main.pid, object_name)  # type: ignore[attr-defined]
+        if not sel_res.get("ok"):
+            return sel_res
+
+        details: dict[str, Any] = {"selected": sel_res["selected"], "action": act}
+
+        if act == "edit" or properties:
+            self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["edit.edit_object"])  # 40179
+            dlg = self._wait_for_dialog(main, timeout=3.5)
+            if dlg is None:
+                return {"ok": False, "error": f"Property dialog did not open for {object_name!r} (object may be locked)."}
+            raw_props = dict(properties or {})
+            norm_props: dict[str, Any] = dict(raw_props)
+            if "text" in norm_props and "label" not in norm_props:
+                norm_props["label"] = norm_props["text"]
+            for ckey in ("back_color", "fill_color", "text_color", "line_color", "border_color", "off_back_color", "on_back_color", "off_text_color", "on_text_color"):
+                if ckey in norm_props:
+                    norm_props[ckey] = resolve_cmore_color_index(norm_props[ckey])
+            norm_props.setdefault("object_type", sel_res["selected"].get("object_type", ""))
+            cfg_res = self.backend.configure_ea9_object_dialog(dlg.handle, norm_props)
+            closed = self._confirm_dialog_ok_and_wait_closed(main, dlg.handle, timeout=3.0)
+            details["edited_fields"] = cfg_res.get("applied", [])
+            details["dialog_closed"] = closed
+
+        if act in ("resize", "move") or all(v is not None for v in (x, y, width, height)):
+            if any(v is None for v in (x, y, width, height)):
+                raise ValueError("Resizing/moving via Property List requires x, y, width, and height.")
+            geom = self.backend.set_selected_object_geometry_via_property_list(
+                main.handle,
+                main.pid,
+                left=int(x),  # type: ignore[arg-type]
+                top=int(y),  # type: ignore[arg-type]
+                width=int(width),  # type: ignore[arg-type]
+                height=int(height),  # type: ignore[arg-type]
+            )
+            details["geometry"] = geom
+
+        cmd_for_act = {
+            "delete": "edit.delete",
+            "duplicate": "edit.duplicate",
+            "lock": "edit.lock",
+            "unlock": "edit.unlock",
+            "hide": "edit.hide",
+            "show": "edit.show",
+            "bring_to_front": "edit.order.bring_to_front",
+            "send_to_back": "edit.order.send_to_back",
+        }.get(act)
+        if cmd_for_act:
+            self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS[cmd_for_act])
+            time.sleep(0.20)
+            self._dismiss_dialogs(main, max_rounds=2)
+
+        self.safety.record_audit("cmore_modify_screen_object", target=object_name, details={"action": act})
+        return {"ok": True, **details}
+
+    # -------------------------------------------------------------------------
+    # Batch Export Screen Images, Panel Network, Languages, Project Reuse & Diagnostics
+    # -------------------------------------------------------------------------
+
+    def export_screen_images(
+        self,
+        output_dir: str,
+        *,
+        folder_name: str = "ScreenImages",
+        all_screens: bool = True,
+        with_object_names: bool = False,
+    ) -> dict[str, Any]:
+        """Batch export screen PNG/BMP images via File -> Export -> Screen Image (40296)."""
+        out_root = Path(output_dir)
+        out_root.mkdir(parents=True, exist_ok=True)
+        res = self._run_winforms_folder_stem_export(
+            "file.export.screen_image",
+            str(out_root / f"{folder_name}.imgdir"),
+            expected_globs=[f"{folder_name}/*", f"{folder_name}/*/*"],
+            checkbox_options={
+                "All Screen": all_screens,
+                "Object Name": with_object_names,
+            },
+        )
+        sub_dir = out_root / folder_name
+        exported_imgs = sorted(str(p) for p in sub_dir.rglob("*") if p.is_file()) if sub_dir.is_dir() else res["files"]
+        self.safety.record_audit("cmore_export_screen_images", target=str(sub_dir))
+        return {
+            "ok": len(exported_imgs) > 0,
+            "export_folder": str(sub_dir),
+            "image_count": len(exported_imgs),
+            "images": exported_imgs,
+            "dismissed_dialogs": res["dismissed_dialogs"],
+        }
+
+    def configure_panel_network(
+        self,
+        *,
+        panel_name: str | None = None,
+        use_dhcp: bool | None = None,
+        ip_address: str | None = None,
+        subnet_mask: str | None = None,
+        gateway: str | None = None,
+        dns_preferred: str | None = None,
+        web_server_enabled: bool | None = None,
+        web_port: int | None = None,
+        web_https: bool | None = None,
+        ftp_enabled: bool | None = None,
+        ftp_port: int | None = None,
+        smtp_server: str | None = None,
+        smtp_port: int | None = None,
+        email_from: str | None = None,
+        remote_access_enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """Automate Setup -> Panel Network (40409 WinForms dialog) across Panel Name, Ethernet Port, Web, FTP, Email & Remote Access."""
+        self.safety.check_write_allowed("cmore_configure_panel_network", target="setup.panel_network", is_live_panel_action=False)
+        main = self._require_main_window()
+        self.backend.bring_to_foreground(main.handle)
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["setup.panel_network"])
+        dlg = self._wait_for_dialog(main, timeout=5.0)
+        if dlg is None:
+            raise UIAutomationError("Panel Network dialog (40409) did not appear.")
+
+        applied: list[str] = []
+
+        def _select_section(sec_name: str) -> None:
+            self.backend.click_control(dlg.handle, ControlSpec(name=sec_name, control_type="RadioButton"))
+            time.sleep(0.18)
+
+        def _set_cb(aid: str, want: bool) -> None:
+            ctrl = self.backend._resolve_control(dlg.handle, ControlSpec(automation_id=aid))  # type: ignore[attr-defined]
+            if ctrl.handle:
+                self.backend._set_checkbox_hwnd(int(ctrl.handle), want)  # type: ignore[attr-defined]
+
+        if panel_name is not None:
+            _select_section("Panel Name")
+            if hasattr(self.backend, "_set_checkbox_hwnd"):
+                _set_cb("checkBox_General_SavePanelName", True)
+            self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_General_PanelName"), panel_name)
+            applied.append(f"panel_name:{panel_name}")
+
+        if any(v is not None for v in (use_dhcp, ip_address, subnet_mask, gateway, dns_preferred)):
+            _select_section("Ethernet Port")
+            if hasattr(self.backend, "_set_checkbox_hwnd"):
+                _set_cb("checkBox_Ethernet_SaveSetting", True)
+            if use_dhcp is True:
+                self.backend.click_control(dlg.handle, ControlSpec(automation_id="radioButton_Ethernet_DHCP"))
+                applied.append("ethernet:DHCP")
+            elif use_dhcp is False or ip_address is not None:
+                self.backend.click_control(dlg.handle, ControlSpec(automation_id="radioButton_Ethernet_UseFollowingIP"))
+                time.sleep(0.08)
+                if ip_address:
+                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Ethernet_IP"), ip_address)
+                    applied.append(f"ip_address:{ip_address}")
+                if subnet_mask:
+                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Ethernet_Subnet"), subnet_mask)
+                    applied.append(f"subnet_mask:{subnet_mask}")
+                if gateway:
+                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Ethernet_Gateway"), gateway)
+                    applied.append(f"gateway:{gateway}")
+            if dns_preferred:
+                self.backend.click_control(dlg.handle, ControlSpec(automation_id="radioButton_DNS_UseFollowingDNS"))
+                time.sleep(0.06)
+                self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_DNS_Preferred"), dns_preferred)
+                applied.append(f"dns_preferred:{dns_preferred}")
+
+        if any(v is not None for v in (web_server_enabled, web_port, web_https)):
+            _select_section("Web Server")
+            if web_server_enabled is not None and hasattr(self.backend, "_set_checkbox_hwnd"):
+                _set_cb("checkBox_Web_Execute", bool(web_server_enabled))
+                applied.append(f"web_server_enabled:{bool(web_server_enabled)}")
+            if web_https is not None and hasattr(self.backend, "_set_checkbox_hwnd"):
+                _set_cb("checkBox_UseHTTPs", bool(web_https))
+                applied.append(f"web_https:{bool(web_https)}")
+
+        if any(v is not None for v in (ftp_enabled, ftp_port)):
+            _select_section("FTP Service")
+            if ftp_enabled is not None and hasattr(self.backend, "_set_checkbox_hwnd"):
+                _set_cb("checkBox_FTP_Execute", bool(ftp_enabled))
+                applied.append(f"ftp_enabled:{bool(ftp_enabled)}")
+
+        if any(v is not None for v in (smtp_server, smtp_port, email_from)):
+            _select_section("Email Client")
+            if smtp_server:
+                self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Email_SMTPServer"), smtp_server)
+                applied.append(f"smtp_server:{smtp_server}")
+            if email_from:
+                self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Email_MailAddress"), email_from)
+                applied.append(f"email_from:{email_from}")
+
+        if remote_access_enabled is not None:
+            _select_section("Remote Access")
+            if hasattr(self.backend, "_set_checkbox_hwnd"):
+                _set_cb("checkBox_Remote_Execute", bool(remote_access_enabled))
+                applied.append(f"remote_access_enabled:{bool(remote_access_enabled)}")
+
+        closed = self._confirm_dialog_ok_and_wait_closed(main, dlg.handle, timeout=3.5)
+        self._dismiss_dialogs(main, max_rounds=3)
+        self.safety.record_audit("cmore_configure_panel_network", target="panel_network", details={"applied": applied})
+        return {"ok": True, "dialog_closed": closed, "applied": applied, "state": self.get_state()}
+
+    def get_project_diagnostics(
+        self,
+        *,
+        project_info: bool = True,
+        tag_counts: bool = True,
+        runtime_memory: bool = True,
+        update_project_info: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Read Project Information (40419), Tag Cross Reference counts (40395), and Runtime Memory usage (40552)."""
+        if update_project_info:
+            self.safety.check_write_allowed("cmore_get_project_diagnostics", target="project_information", is_live_panel_action=False)
+        main = self._require_main_window()
+        report: dict[str, Any] = {"ok": True}
+
+        def _read_cid_texts(dh: int) -> dict[int, str]:
+            if not hasattr(self.backend, "_enum_hwnd_controls"):
+                return {}
+            return {
+                c.ctrl_id: c.text.strip()
+                for c in self.backend._enum_hwnd_controls(dh, visible_only=True)  # type: ignore[attr-defined]
+                if c.ctrl_id > 0
+            }
+
+        if project_info or update_project_info:
+            self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["file.project_information"])
+            dlg = self._wait_for_dialog(main, timeout=3.5)
+            if dlg:
+                if update_project_info and hasattr(self.backend, "_enum_hwnd_controls"):
+                    ctrls = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
+                    low_updates = {str(k).strip().lower(): v for k, v in update_project_info.items() if v is not None}
+                    key_aliases = {
+                        "company": ("company", "organization"),
+                        "programmer": ("programmer", "author", "engineer"),
+                        "description": ("description", "comments", "comment", "notes"),
+                    }
+                    field_cids = {"company": 1339, "programmer": 1340, "description": 1314}
+                    for fk, cid in field_cids.items():
+                        val_to_set = next((low_updates[a] for a in key_aliases[fk] if a in low_updates), None)
+                        if val_to_set is not None:
+                            ed = next((c for c in ctrls if c.ctrl_id == cid), None)
+                            if ed:
+                                self.backend._send_msg_timeout(ed.hwnd, 0x000C, 0, str(val_to_set))  # type: ignore[attr-defined]
+                cids = _read_cid_texts(dlg.handle)
+                report["project_information"] = {
+                    "project_name": cids.get(1437, ""),
+                    "date": cids.get(1332, ""),
+                    "panel_type": cids.get(1334, ""),
+                    "company": cids.get(1339, ""),
+                    "programmer": cids.get(1340, ""),
+                    "description": cids.get(1314, ""),
+                }
+                self._confirm_dialog_ok_and_wait_closed(main, dlg.handle, timeout=2.0)
+
+        if tag_counts:
+            self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["tool.tag_cross_reference"])
+            dlg = self._wait_for_dialog(main, timeout=3.5)
+            if dlg:
+                # EA9 Tag Cross Reference (40395) is a modeless #32770 window showing active-screen tag counts after Refresh (cid=4053)!
+                if hasattr(self.backend, "_enum_hwnd_controls"):
+                    xctrls = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
+                    ref_btn = next((c for c in xctrls if c.ctrl_id == 4053), None)
+                    if ref_btn is not None:
+                        self.backend.bring_to_foreground(dlg.handle)
+                        self.backend.click_screen(
+                            (ref_btn.rect.left + ref_btn.rect.right) // 2,
+                            (ref_btn.rect.top + ref_btn.rect.bottom) // 2,
+                        )
+                        time.sleep(0.25)
+                cids = _read_cid_texts(dlg.handle)
+                report["tag_counts"] = {
+                    "plc_tags": cids.get(1563, "0"),
+                    "internal_tags": cids.get(1564, "0"),
+                    "system_tags": cids.get(1565, "0"),
+                    "total_tags": cids.get(1566, "0"),
+                }
+                try:
+                    self.backend.send_keys(dlg.handle, "{ESC}")
+                except Exception:
+                    self.backend.close_window(dlg.handle)
+                time.sleep(0.25)
+                cur_x = self.backend.get_active_dialog(main.handle, main.pid)
+                if cur_x is not None and cur_x.handle == dlg.handle:
+                    self.backend.close_window(dlg.handle)
+                    time.sleep(0.20)
+
+        if runtime_memory:
+            self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["tool.runtime_memory"])
+            dlg = self._wait_for_dialog(main, timeout=3.5)
+            if dlg:
+                cids = _read_cid_texts(dlg.handle)
+                report["runtime_memory"] = cids.get(1836) or self.backend.read_dialog_message_text(dlg.handle)
+                self.backend.close_window(dlg.handle)
+                time.sleep(0.25)
+
+        self._dismiss_dialogs(main, max_rounds=2)
+        return report
+
+    def inspect_data_logging(self, *, close_after: bool = True) -> dict[str, Any]:
+        """Inspect Data Logging readiness (`database.log_manager` 40635 & `tool.log_list` 40636) with clear guidance when empty."""
+        main = self._require_main_window()
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["database.log_manager"])
+        dlg = self._wait_for_dialog(main, timeout=1.2)
+        if dlg is None:
+            self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["tool.log_list"])
+            dlg = self._wait_for_dialog(main, timeout=1.2)
+
+        if dlg is None:
+            return {
+                "ok": True,
+                "logging_configured": False,
+                "dialog_opened": False,
+                "guidance": (
+                    "No logged Line Trend Graph pens, Event Manager alarms with Log=True, or Message Database log items "
+                    "are currently active in this project. Enable Log=True in Event Manager or place a Line Trend Graph "
+                    "with pen logging enabled to populate Log Manager (40635) and Log List (40636)."
+                ),
+            }
+
+        controls = self.backend.inspect_controls(dlg.handle, max_depth=4, max_controls=80)
+        summary = {
+            "ok": True,
+            "logging_configured": True,
+            "dialog_opened": True,
+            "dialog_title": dlg.title,
+            "control_count": len(controls),
+            "items": [c.get("name") for c in controls if c.get("control_type") in ("ListItem", "DataItem", "TreeItem") and c.get("name")],
+        }
+        if close_after:
+            self.backend.close_window(dlg.handle)
+            time.sleep(0.2)
+        return summary
+
+    def import_project_data(
+        self,
+        source_project_path: str,
+        *,
+        auto_complete: bool = True,
+    ) -> dict[str, Any]:
+        """Import reusable screens/databases from another `.eap9` project via File -> Import -> Project Data (40297)."""
+        self.safety.check_write_allowed("cmore_import_project_data", target=source_project_path, is_live_panel_action=False)
+        src = Path(source_project_path)
+        if not src.is_file():
+            raise FileNotFoundError(f"Source .eap9 project not found: {source_project_path}")
+
+        main = self._require_main_window()
+        self.backend.bring_to_foreground(main.handle)
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["file.import.project_data"])
+        odlg = self._wait_for_dialog(main, timeout=5.0)
+        if odlg is None:
+            raise UIAutomationError("Import Project Data Open dialog (40297) did not appear.")
+
+        steps: list[str] = []
+        if odlg.class_name == "#32770":
+            open_h = odlg.handle
+            self.backend.complete_file_dialog(open_h, str(src), mode="open")
+            steps.append("selected_source_eap9")
+            time.sleep(1.0)
+        main = self._require_main_window()
+        wiz = self._wait_for_dialog(main, timeout=5.0)
+        if wiz is None:
+            return {"ok": True, "source_project_path": str(src), "steps": steps, "state": self.get_state()}
+
+        wiz_info = wiz.to_dict()
+        if auto_complete:
+            for bn in ("Import", "OK"):
+                try:
+                    self.backend.click_control(wiz.handle, ControlSpec(name=bn, control_type="Button"))
+                    steps.append(f"clicked:{bn}")
+                    break
+                except Exception:
+                    continue
+            time.sleep(0.8)
+            dismissed = self._dismiss_dialogs(main, max_rounds=5)
+            steps.extend([f"dismissed:{d}" for d in dismissed])
+
+        self.safety.record_audit("cmore_import_project_data", target=str(src), details={"steps": steps})
+        return {
+            "ok": True,
+            "source_project_path": str(src),
+            "auto_completed": auto_complete,
+            "wizard_dialog": wiz_info,
+            "steps": steps,
+            "state": self.get_state(),
+        }
+
+    def simulator_control(
+        self,
+        action: str = "status",
+        *,
+        tag_name: str | None = None,
+        value: str | int | float | None = None,
+        screen_number: int | None = None,
+        x: int | None = None,
+        y: int | None = None,
+    ) -> dict[str, Any]:
+        """Interactive control of live `EA-Run.exe` C-more EA9 Simulator (`status`, `get_tags`, `set_tag`, `switch_screen`, `tap`, `stop`)."""
+        if not hasattr(self.backend, "simulator_action"):
+            raise UIAutomationError("Backend does not support interactive simulator_control.")
+        res = self.backend.simulator_action(  # type: ignore[attr-defined]
+            action,
+            tag_name=tag_name,
+            value=value,
+            screen_number=screen_number,
+            x=x,
+            y=y,
+        )
+        self.safety.record_audit("cmore_simulator_control", target=action, details={"tag_name": tag_name, "screen_number": screen_number})
+        return res

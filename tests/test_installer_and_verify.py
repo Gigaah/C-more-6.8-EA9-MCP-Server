@@ -81,7 +81,7 @@ def test_single_file_cmd_bundle_integrity(tmp_path: Path) -> None:
     cmd_path = Path(out["single_file_installer"]["path"])
     notes_path = Path(out["revision_notes_and_hashes_file"])
 
-    assert cmd_path.name == "C-more-6.8-EA9-MCP-InstallerV1.0.cmd"
+    assert cmd_path.name == f"C-more-6.8-EA9-MCP-Installer{bib.RELEASE_VERSION}.cmd"
     assert cmd_path.is_file()
     assert notes_path.is_file()
     assert list(tmp_path.glob("*.zip")) == []  # no standalone .zip
@@ -107,6 +107,7 @@ def test_single_file_cmd_bundle_integrity(tmp_path: Path) -> None:
         assert "LICENSE" in names
         assert "scripts/SmartInstaller.ps1" in names
         assert "src/cmore_ea9_programmer_mcp/server.py" in names
+        assert "src/cmore_ea9_programmer_mcp/cmore_xls_recipe.py" in names
 
     # Verify revision notes contain exact SHA-256 hashes and are pure ASCII + CRLF
     notes_bytes = notes_path.read_bytes()
