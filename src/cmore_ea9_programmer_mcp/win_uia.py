@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import abc
 import ctypes
+import gc
 import io
 import re
 import subprocess
@@ -688,6 +689,8 @@ class WindowsUIABackend(UIABackend):
             return {"tiled": False}
         dr = disp.rect
         cr = ctrl_w.rect
+        dw = max(200, dr["right"] - dr["left"])
+        dh = max(200, dr["bottom"] - dr["top"])
         cw = max(100, cr["right"] - cr["left"])
         ch = max(100, cr["bottom"] - cr["top"])
         overlaps = not (
@@ -699,16 +702,28 @@ class WindowsUIABackend(UIABackend):
         if not overlaps:
             return {"tiled": False, "already_non_overlapping": True}
         screen_w = int(self._user32.GetSystemMetrics(0) or 1920)
-        new_x = dr["right"] + 16
-        if new_x + cw > screen_w:
-            new_x = max(0, dr["left"] - cw - 16)
         new_y = max(0, dr["top"])
+        if dr["right"] + 16 + cw <= screen_w:
+            new_x = dr["right"] + 16
+            self._user32.SetWindowPos(int(ctrl_w.handle), 0, int(new_x), int(new_y), int(cw), int(ch), 0x0015)
+            return {"tiled": True, "control_xy": [int(new_x), int(new_y)]}
+        if dr["left"] - cw - 16 >= 0:
+            new_x = dr["left"] - cw - 16
+            self._user32.SetWindowPos(int(ctrl_w.handle), 0, int(new_x), int(new_y), int(cw), int(ch), 0x0015)
+            return {"tiled": True, "control_xy": [int(new_x), int(new_y)]}
+        # On 4K 250% DPI where centered EA9-Run + Simulation exceed remaining side margin, shift EA9-Run left and place Simulation on its right!
+        disp_x = 12
+        disp_y = max(0, dr["top"])
+        fit_dw = min(dw, max(400, screen_w - cw - 36))
+        self._user32.SetWindowPos(int(disp.handle), 0, int(disp_x), int(disp_y), int(fit_dw), int(dh), 0x0014)
+        new_x = disp_x + fit_dw + 12
         self._user32.SetWindowPos(int(ctrl_w.handle), 0, int(new_x), int(new_y), int(cw), int(ch), 0x0015)
-        return {"tiled": True, "control_xy": [int(new_x), int(new_y)]}
+        return {"tiled": True, "display_xy": [int(disp_x), int(disp_y)], "control_xy": [int(new_x), int(new_y)]}
 
     def launch_process(self, exe_path: str, args: list[str] | None = None, wait_seconds: float = 3.0) -> int:
         cmd = [str(exe_path)] + list(args or [])
-        proc = subprocess.Popen(cmd, cwd=str(Path(exe_path).parent))
+        cflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        proc = subprocess.Popen(cmd, cwd=str(Path(exe_path).parent), creationflags=cflags)
         if wait_seconds > 0:
             time.sleep(wait_seconds)
         return int(proc.pid)
@@ -935,6 +950,8 @@ class WindowsUIABackend(UIABackend):
                     continue
 
         _walk(root, 1)
+        del root
+        gc.collect()
         return results
 
     def _resolve_control(self, handle: int, spec: ControlSpec):
@@ -1019,9 +1036,10 @@ class WindowsUIABackend(UIABackend):
 
         ctrl = self._resolve_control(handle, spec)
         cls = str(ctrl.class_name() or "")
+        parent_cls = self._window_info_from_hwnd(handle).class_name if self._user32 else ""
         # CRITICAL EA9 FIX: NEVER call ctrl.invoke() on WinForms controls — Invoke() blocks synchronously
-        # across COM for 60s when clicking the button spawns a modal child #32770 or WinForms dialog!
-        if "windowsforms" in cls.lower():
+        # across COM for 60s or silently no-ops on WinForms Close buttons!
+        if "windowsforms" in cls.lower() or "windowsforms" in parent_cls.lower():
             self.bring_to_foreground(handle)
             r = ctrl.rectangle()
             self.click_screen((r.left + r.right) // 2, (r.top + r.bottom) // 2)
@@ -1855,7 +1873,7 @@ class WindowsUIABackend(UIABackend):
         base_excl = {main_hwnd, dh}
 
         # Walk the WinForms UIA tree ONCE (skipping groupBox_General_Label descendants!) to index exact automation_ids!
-        root = self._window_from_handle(dh)
+        root: Any = self._window_from_handle(dh)
         by_aid: dict[str, list[Any]] = {}
         parent_aid_of: dict[int, str] = {}
 
@@ -2719,7 +2737,7 @@ class WindowsUIABackend(UIABackend):
                             time.sleep(0.08)
                         applied.append(f"state[{st_num}]:{st_txt}")
 
-        # 15. Line Trend Graph (50101): scale_min/scale_max on General + pens (1..16) on Pen tab!
+        # 15. Line Trend Graph (50101): scale_min/scale_max on General + pens (1..16) on Pen tab + Save Log Data on Option tab!
         pens_list = spec.get("pens")
         if "trend graph" in otype.lower():
             if spec.get("scale_min") is not None:
@@ -2730,6 +2748,10 @@ class WindowsUIABackend(UIABackend):
                 applied.append(f"scale_max:{spec['scale_max']}")
             if not pens_list and tag_name:
                 pens_list = [{"tag_name": tag_name, "legend": label_val or tag_name, "color": line_col}]
+            want_trend_log = spec.get("log_data")
+            if want_trend_log is None and isinstance(pens_list, list):
+                if any(isinstance(p, dict) and p.get("log_data") is True for p in pens_list):
+                    want_trend_log = True
             if isinstance(pens_list, list) and pens_list:
                 if _switch_ppg_tab("Pen"):
                     for p_idx, pen in enumerate(pens_list[:16], start=1):
@@ -2747,24 +2769,49 @@ class WindowsUIABackend(UIABackend):
                             applied.append(f"pen[{sfx}].legend:{p_leg}")
                         if p_col is not None:
                             _pick_palette(f"uiColorPalette_Pen_{sfx}", p_col, f"pen[{sfx}].color")
-                    # Check Pen tab and Option/Data tabs for Log Data checkboxes
-                    if spec.get("log_data"):
-                        logged_any = False
-                        for aid_k, els in list(by_aid.items()):
-                            if "log" in aid_k.lower() and els and els[0].handle:
-                                self._set_checkbox_hwnd(int(els[0].handle), True)
-                                applied.append(f"trend_log:{aid_k}")
-                                logged_any = True
-                        if not logged_any:
-                            for t_cand in ("Data", "Option"):
-                                if _switch_ppg_tab(t_cand):
-                                    for aid_k, els in list(by_aid.items()):
-                                        if "log" in aid_k.lower() and els and els[0].handle:
-                                            self._set_checkbox_hwnd(int(els[0].handle), True)
-                                            applied.append(f"trend_log({t_cand}):{aid_k}")
-                                            logged_any = True
-                                    if logged_any:
-                                        break
+            if want_trend_log is not None:
+                if _switch_ppg_tab("Option"):
+                    cb_slog = _first("checkBox_SaveLogData")
+                    if cb_slog is not None:
+                        want_b = bool(want_trend_log)
+                        cur_b = False
+                        try:
+                            cur_b = bool(cb_slog.get_toggle_state() == 1)
+                        except Exception:
+                            if cb_slog.handle:
+                                cur_b = self._read_checkbox_state_hwnd(int(cb_slog.handle))
+                        if cur_b != want_b:
+                            _click_elem(cb_slog)
+                            time.sleep(0.12)
+                        if want_b:
+                            by_aid.clear()
+                            _index_tree(root)
+                            tb_lfn = _first("textBox_LogFileName")
+                            if tb_lfn is not None and tb_lfn.handle:
+                                cur_lfn = self._get_hwnd_text(int(tb_lfn.handle)).strip()
+                                if not cur_lfn:
+                                    self._send_msg_timeout(int(tb_lfn.handle), self.WM_SETTEXT, 0, "TrendLog")
+                        applied.append(f"log_data:{want_b}")
+
+        # 15b. Frame (50005) colors & Set Language (50254) target language slot
+        if otype.lower() == "frame":
+            f_fill = resolve_cmore_color_index(spec.get("fill_color"))
+            if f_fill is None:
+                f_fill = back_col
+            f_line = resolve_cmore_color_index(spec.get("line_color"))
+            if f_line is None:
+                f_line = resolve_cmore_color_index(spec.get("border_color"))
+            if f_fill is not None:
+                _pick_palette("uiColorPalette_InteriorColor", f_fill, "interior_color")
+            if f_line is not None:
+                _pick_palette("uiColorPalette_OutlineColor", f_line, "outline_color")
+        if "set language" in otype.lower() and spec.get("language_number") is not None:
+            cb_pl = _first("comboBox_PanelLanguage")
+            if cb_pl is not None and cb_pl.handle:
+                lnum = int(spec["language_number"])
+                if not self._select_combo_hwnd_text(int(cb_pl.handle), f"Language {lnum}") >= 0:
+                    self.select_combo(dialog_handle, ControlSpec(automation_id="comboBox_PanelLanguage"), index=max(0, lnum - 1))
+                applied.append(f"language_number:{lnum}")
 
         # 16. Alarm List (50182): Display tab button options
         if "alarm list" in otype.lower() and spec.get("show_confirm_buttons") is not None:
@@ -2823,6 +2870,9 @@ class WindowsUIABackend(UIABackend):
                         self._set_checkbox_hwnd(int(g_cb.handle), True)
                         applied.append(f"password_group:{int(g_num)}")
 
+        by_aid.clear()
+        root = None
+        gc.collect()
         return {"ok": True, "applied": applied}
 
     def set_selected_object_geometry_via_property_list(
@@ -2856,16 +2906,16 @@ class WindowsUIABackend(UIABackend):
             self._user32.GetWindowRect(plist_h, ctypes.byref(prc))
             best_grid: _RECT | None = None
             best_area = 0
-            for gc in self._enum_hwnd_controls(plist_h, visible_only=True):
-                if "windowsforms10.window.8" in gc.class_name.lower():
-                    gw = gc.rect.right - gc.rect.left
-                    gh = gc.rect.bottom - gc.rect.top
+            for grid_ctrl in self._enum_hwnd_controls(plist_h, visible_only=True):
+                if "windowsforms10.window.8" in grid_ctrl.class_name.lower():
+                    gw = grid_ctrl.rect.right - grid_ctrl.rect.left
+                    gh = grid_ctrl.rect.bottom - grid_ctrl.rect.top
                     # Inner DataGridView sits below the top object dropdown (top >= prc.top + 80, height > 120 px)
                     # Note: outer host HWND is at prc.top + 67, while inner DataGridView is at prc.top + 130!
-                    if gw > 120 and gh > 120 and gc.rect.top >= (prc.top + 85):
+                    if gw > 120 and gh > 120 and grid_ctrl.rect.top >= (prc.top + 85):
                         area = gw * gh
-                        if best_grid is None or gc.rect.top > best_grid.top or (gc.rect.top == best_grid.top and area < best_area):
-                            best_grid = gc.rect
+                        if best_grid is None or grid_ctrl.rect.top > best_grid.top or (grid_ctrl.rect.top == best_grid.top and area < best_area):
+                            best_grid = grid_ctrl.rect
                             best_area = area
             return (plist_h, best_grid)
 
@@ -3670,6 +3720,16 @@ class WindowsUIABackend(UIABackend):
         if disp is None and ctrl_w is None:
             raise UIAutomationError("EA-Run.exe Simulator is not running. Call cmore_launch_simulator first.")
 
+        if disp is not None and ctrl_w is not None and act in ("status", "get_tags", "set_tag", "switch_screen"):
+            t_res = self.tile_simulator_windows()
+            if t_res.get("tiled"):
+                wins = self.find_simulator_windows()
+                disp = wins["display"]
+                ctrl_w = wins["control"]
+
+        class _PT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
         def _list_sim_screens() -> tuple[int, list[dict[str, Any]]]:
             if not ctrl_w or not self._user32:
                 return (0, [])
@@ -3759,34 +3819,101 @@ class WindowsUIABackend(UIABackend):
                     f"Tag {tag_name!r} not found in Simulation Tag List. Available: {[r['tag_name'] for _, r in tlist[:25]]}"
                 )
             row_el, rec = match
-            self._send_msg_timeout(lv, self.LVM_ENSUREVISIBLE, int(rec["index"]), 0)
-            time.sleep(0.10)
-            _, fresh_list = _read_sim_tags()
-            if int(rec["index"]) < len(fresh_list):
-                row_el = fresh_list[int(rec["index"])][0]
-            rr = row_el.rectangle()
-            self.bring_to_foreground(ctrl_w.handle)
-            # Double-click right-side Value column -> spawns/shows Edit cid=1007 in Simulation dialog!
-            self.click_screen(rr.right - 25, (rr.top + rr.bottom) // 2, double=True)
-            time.sleep(0.16)
-            ed_1007 = int(self._user32.GetDlgItem(ctrl_w.handle, 1007) or 0)
+            is_discrete = "discrete" in rec["data_type"].lower()
             val_str = str(value)
-            if ed_1007 and self._user32.IsWindowVisible(ed_1007):
-                self._send_msg_timeout(ed_1007, self.WM_SETTEXT, 0, val_str)
-                erc = _RECT()
-                if self._user32.GetWindowRect(ed_1007, ctypes.byref(erc)):
-                    self.click_screen((erc.left + erc.right) // 2, (erc.top + erc.bottom) // 2)
-                    time.sleep(0.04)
-                pwa_send_keys("{END}{ENTER}", pause=0.02)
-            else:
-                pwa_send_keys("{HOME}+{END}" + escape_pywinauto_keys(val_str) + "{ENTER}", pause=0.02)
-            time.sleep(0.18)
-            _, after_list = _read_sim_tags()
-            updated = next(
-                (r for _, r in after_list if r["tag_name"].strip().lower() == rec["tag_name"].strip().lower()),
-                rec,
-            )
-            return {"ok": True, "action": "set_tag", "before": rec, "after": updated}
+            want_on = val_str.strip().lower() in ("1", "on", "true", "yes")
+
+            def _matches_expected(actual_val: str) -> bool:
+                av = actual_val.strip()
+                if is_discrete:
+                    return (av.upper() == "ON") == want_on
+                try:
+                    return abs(float(av) - float(val_str.strip())) < 1e-4
+                except Exception:
+                    return av == val_str.strip()
+
+            if _matches_expected(rec["value"]):
+                return {"ok": True, "action": "set_tag", "already_set": True, "before": rec, "after": rec}
+
+            def _value_cell_click_xy(r_element: Any) -> tuple[int, int]:
+                # Scroll horizontal scrollbar of SysListView32 right if Value column is clipped, and stay left of vertical scrollbar!
+                self._send_msg_timeout(lv, 0x1014, 400, 0)  # LVM_SCROLL dx=+400 so Value col is visible
+                time.sleep(0.05)
+                cli = _RECT()
+                self._user32.GetClientRect(lv, ctypes.byref(cli))
+                pt_tl = _PT(cli.left, cli.top)
+                pt_br = _PT(cli.right, cli.bottom)
+                self._user32.ClientToScreen(lv, ctypes.byref(pt_tl))
+                self._user32.ClientToScreen(lv, ctypes.byref(pt_br))
+                kids = r_element.children()
+                if len(kids) >= 4:
+                    vr = kids[3].rectangle()
+                    cx = max(pt_tl.x + 12, min((vr.left + vr.right) // 2, pt_br.x - 16))
+                    cy = (vr.top + vr.bottom) // 2
+                    return (cx, cy)
+                rr_local = r_element.rectangle()
+                cx = max(pt_tl.x + 12, min(rr_local.right - 20, pt_br.x - 18))
+                return (cx, (rr_local.top + rr_local.bottom) // 2)
+
+            updated = rec
+            for _attempt in range(2):
+                self._send_msg_timeout(lv, self.LVM_ENSUREVISIBLE, int(rec["index"]), 0)
+                time.sleep(0.10)
+                self.bring_to_foreground(ctrl_w.handle)
+                time.sleep(0.05)
+                _, fresh_list = _read_sim_tags()
+                if int(rec["index"]) < len(fresh_list):
+                    row_el = fresh_list[int(rec["index"])][0]
+                cx, cy = _value_cell_click_xy(row_el)
+                self.click_screen(cx, cy, double=True)
+                time.sleep(0.18)
+
+                # Check if Discrete already toggled on double-click before sending keys!
+                if is_discrete:
+                    _, mid_list = _read_sim_tags()
+                    mid_rec = next(
+                        (r for _, r in mid_list if r["tag_name"].strip().lower() == rec["tag_name"].strip().lower()),
+                        rec,
+                    )
+                    if _matches_expected(mid_rec["value"]):
+                        updated = mid_rec
+                        break
+
+                # Locate visible Edit box (cid=1007 in ctrl_w or in-place child Edit of SysListView32)
+                ed_hwnd = int(self._user32.GetDlgItem(ctrl_w.handle, 1007) or 0)
+                if not (ed_hwnd and self._user32.IsWindowVisible(ed_hwnd)):
+                    ed_hwnd = 0
+                    for ch_h, ch_cls, _cid in self._enum_child_hwnds(ctrl_w.handle):
+                        if ch_cls.lower() == "edit" and self._user32.IsWindowVisible(ch_h):
+                            ed_hwnd = ch_h
+                            break
+                target_txt = ("1" if want_on else "0") if is_discrete else val_str
+                if ed_hwnd:
+                    self._send_msg_timeout(ed_hwnd, self.WM_SETTEXT, 0, target_txt)
+                    erc = _RECT()
+                    if self._user32.GetWindowRect(ed_hwnd, ctypes.byref(erc)):
+                        self.click_screen((erc.left + erc.right) // 2, (erc.top + erc.bottom) // 2)
+                        time.sleep(0.04)
+                    pwa_send_keys("{HOME}+{END}" + escape_pywinauto_keys(target_txt) + "{ENTER}", pause=0.02)
+                else:
+                    pwa_send_keys("{HOME}+{END}" + escape_pywinauto_keys(target_txt) + "{ENTER}", pause=0.02)
+                time.sleep(0.20)
+                # Reset horizontal scroll so Tag Name column stays readable in screenshots
+                self._send_msg_timeout(lv, 0x1014, -400, 0)
+                _, after_list = _read_sim_tags()
+                updated = next(
+                    (r for _, r in after_list if r["tag_name"].strip().lower() == rec["tag_name"].strip().lower()),
+                    rec,
+                )
+                if _matches_expected(updated["value"]):
+                    break
+
+            self._send_msg_timeout(lv, 0x1014, -400, 0)
+            ok_set = _matches_expected(updated["value"])
+            res_out: dict[str, Any] = {"ok": ok_set, "action": "set_tag", "before": rec, "after": updated}
+            if not ok_set:
+                res_out["error"] = f"Simulation tag {rec['tag_name']!r} remained {updated['value']!r} (requested {val_str!r})."
+            return res_out
 
         if act == "switch_screen":
             if screen_number is None:
@@ -3801,12 +3928,43 @@ class WindowsUIABackend(UIABackend):
                 raise UIAutomationError(f"Screen #{screen_number} not found in Simulation Screen List: {slist}")
             idx = int(target["index"])
             self.bring_to_foreground(ctrl_w.handle)
-            self._send_msg_timeout(lb, 0x0186, idx, 0)  # LB_SETCURSEL
-            for notif in (1, 2):  # LBN_SELCHANGE, LBN_DBLCLK
-                wp = ((notif & 0xFFFF) << 16) | (1008 & 0xFFFF)
-                self._send_msg_timeout(ctrl_w.handle, self.WM_COMMAND, wp, lb)
-            time.sleep(0.20)
-            return {"ok": True, "action": "switch_screen", "selected_screen": target}
+            self._send_msg_timeout(lb, 0x0197, idx, 0)  # LB_SETTOPINDEX
+            time.sleep(0.06)
+            # Use UIA ListItem rectangle (cross-process safe, unlike pointer-based LB_GETITEMRECT!)
+            clicked_item = False
+            try:
+                w_lb = self._window_from_handle(lb)
+                lb_items = [d for d in w_lb.children() if str(d.element_info.control_type or "") in ("ListItem", "DataItem", "")]
+                if idx < len(lb_items):
+                    ir = lb_items[idx].rectangle()
+                    self.click_screen((ir.left + ir.right) // 2, (ir.top + ir.bottom) // 2, double=True)
+                    clicked_item = True
+            except Exception:
+                pass
+            if not clicked_item:
+                self._send_msg_timeout(lb, 0x0186, idx, 0)  # LB_SETCURSEL
+                for notif in (1, 2):  # LBN_SELCHANGE, LBN_DBLCLK
+                    wp = ((notif & 0xFFFF) << 16) | (1008 & 0xFFFF)
+                    self._send_msg_timeout(ctrl_w.handle, self.WM_COMMAND, wp, lb)
+            time.sleep(0.35)
+            _lb2, after_slist = _list_sim_screens()
+            after_target = next((s for s in after_slist if s["screen_number"] == target["screen_number"]), None)
+            pw_modal = self.get_active_dialog(disp.handle, disp.pid) if disp else None
+            pw_blocked = pw_modal is not None and pw_modal.handle != ctrl_w.handle
+            switched = bool(after_target and after_target.get("selected"))
+            out_sw: dict[str, Any] = {
+                "ok": switched,
+                "action": "switch_screen",
+                "selected_screen": after_target or target,
+                "password_prompt_open": pw_blocked,
+            }
+            if not switched:
+                out_sw["error"] = (
+                    f"Screen #{screen_number} requires runtime password entry in EA-Run.exe."
+                    if pw_blocked
+                    else f"Simulation Screen List did not switch to screen #{screen_number}."
+                )
+            return out_sw
 
         if act == "tap":
             if x is None or y is None:

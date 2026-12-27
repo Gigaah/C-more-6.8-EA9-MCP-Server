@@ -58,7 +58,7 @@ logging.basicConfig(
 logger = logging.getLogger("cmore_ea9_programmer_mcp")
 
 SERVER_INSTRUCTIONS = """
-You are connected to the C-more Programming Software Ver 6.8 (EA9 Series Panels) MCP Server V2.2 on Windows 11 (85 tools, 4 resources, 3 prompts).
+You are connected to the C-more Programming Software Ver 6.8 (EA9 Series Panels) MCP Server V2.3 on Windows 11 (85 tools, 4 resources, 3 prompts).
 
 Core Workflows & Architecture (Verified on C-more_EA9_V6 / EA-PGM.exe Ver 6.81.0.0 & EA-Run.exe):
 1. INSPECT, CREATE & CLOSE PROJECTS ATOMICALLY:
@@ -124,8 +124,9 @@ class EventActionInput(_FlexItemModel):
     action_type: str | None = Field(
         default=None,
         description=(
-            "EA9 Event Action Type (case-insensitive): 'Alarm', 'Mail', 'ScreenChange', 'Tag', "
-            "'Tag Copy', 'ScreenCapture', 'Sound', 'Beep', 'FTP', 'Backlight Off', or 'PopupMessage'."
+            "EA9 Event Action Type (case-insensitive): 'Alarm', 'Tag', 'TagCopy' ('Tag Copy'), "
+            "'Sound' ('Beep'), 'ScreenCapture', 'Mail', 'FTP', 'Backlight' ('Backlight Off'), "
+            "'ScreenChange', 'MessageBox' ('PopupMessage'), or 'Math'."
         ),
     )
     text: str | None = Field(default=None, description="Alarm or PopupMessage text.")
@@ -192,36 +193,88 @@ class HmiObjectPlacementInput(_FlexItemModel):
         default=None,
         description="EA9 HMI object type (e.g. 'Pushbutton', 'Indicator Button', 'Numeric Display', 'Numeric Entry', 'Multi-State Text Indicator', 'Line Trend Graph', 'Static Bitmap', 'Calendar'). Alias: 'type'.",
     )
+    object_name: str | None = Field(default=None, description="Optional custom EA9 object name on the Option tab (e.g. 'BTN_START').")
     x: int | None = Field(default=None, description="Left pixel coordinate on panel canvas.")
     y: int | None = Field(default=None, description="Top pixel coordinate on panel canvas.")
     width: int | None = Field(default=None, description="Object width in pixels. Alias: 'w'.")
     height: int | None = Field(default=None, description="Object height in pixels. Alias: 'h'.")
+    mode: str | None = Field(
+        default=None,
+        description="Pushbutton / Switch action mode ('Momentary On', 'Momentary Off', 'Toggle', 'Set On', 'Set Off'). Alias: 'button_type'.",
+    )
+    target_screen: int | None = Field(
+        default=None,
+        description="Destination screen number (1..999) for 'Screen Change Pushbutton' or 'Popup Window Frame'.",
+    )
+    popup_screen: int | None = Field(default=None, description="Popup screen number (1..999) for 'Popup Window Frame'.")
+    title_text: str | None = Field(default=None, description="Window title bar caption for 'Popup Window Frame'.")
+    modal: bool | None = Field(default=None, description="Enable modal popup behavior for 'Popup Window Frame'.")
+    language_number: int | None = Field(default=None, description="Target Language slot (1..9) for 'Set Language' button.")
     tag_name: str | None = Field(default=None, description="Primary PLC or <INTERNAL> tag name. Alias: 'tag'.")
     indicator_tag: str | None = Field(default=None, description="Secondary indicator/lamp tag (Indicator Button, Bitmap Button, Valve Indicator, Switch).")
     string_tag: str | None = Field(default=None, description="ASCII_String tag (Dynamic Text, Text Entry).")
-    trigger_tag: str | None = Field(default=None, description="Trigger tag (Dynamic Text).")
+    trigger_tag: str | None = Field(default=None, description="Trigger tag (Dynamic Text, Popup Window Frame).")
+    read_tag: str | None = Field(default=None, description="Read tag for 'Increment/Decrement Value'.")
+    write_tag: str | None = Field(default=None, description="Write tag for 'Increment/Decrement Value'.")
+    open_tag: str | None = Field(default=None, description="Open state tag for 'Valve Indicator'.")
+    close_tag: str | None = Field(default=None, description="Close state tag for 'Valve Indicator'.")
+    sp_tag: str | None = Field(default=None, description="Setpoint (SP) tag for 'PID Faceplate Bar Meter' / 'PID Faceplate Trend Graph'.")
+    pv_tag: str | None = Field(default=None, description="Process Variable (PV) tag for PID Faceplate widgets.")
+    output_tag: str | None = Field(default=None, description="Output (CV) tag for PID Faceplate widgets.")
+    mode_tag: str | None = Field(default=None, description="Auto/Manual Mode tag for PID Faceplate widgets.")
+    alarm_tag: str | None = Field(default=None, description="Alarm tag for PID Faceplate widgets.")
     label: str | None = Field(default=None, description="Text / caption (supports '\\n' multiline). Alias: 'text'.")
     off_text: str | None = Field(default=None, description="OFF state text (supports '\\n' multiline).")
     on_text: str | None = Field(default=None, description="ON state text (supports '\\n' multiline).")
+    open_text: str | None = Field(default=None, description="OPEN state label for 'Valve Indicator'.")
+    closed_text: str | None = Field(default=None, description="CLOSED state label for 'Valve Indicator'.")
+    total_digits: int | None = Field(default=None, description="Total display digits for Numeric Display / Numeric Entry. Alias: 'digits'.")
+    fractional_digits: int | None = Field(default=None, description="Fractional decimal places for Numeric Display / Numeric Entry. Alias: 'decimals'.")
+    leading_zeros: bool | None = Field(default=None, description="Pad numeric display with leading zeros. Alias: 'zero_fill'.")
+    alignment: str | None = Field(default=None, description="Text alignment ('left', 'center', 'right', 'top_left', 'bottom_right', etc.).")
+    display_frame: bool | None = Field(default=None, description="Show or hide object border frame.")
+    transparent: bool | None = Field(default=None, description="Enable transparent text/object background.")
+    line_width: int | None = Field(default=None, description="Shape border / line thickness in pixels. Alias: 'border_width'.")
     fill_color: int | str | None = Field(default=None, description="Fill color swatch (0..127), '#RRGGBB', or name ('dos_blue', 'green', 'red', 'gray', etc.).")
     back_color: int | str | None = Field(default=None, description="Background color swatch (0..127), '#RRGGBB', or name. Alias: 'bg_color'.")
     text_color: int | str | None = Field(default=None, description="Foreground/text color swatch (0..127), '#RRGGBB', or name. Alias: 'fg_color'.")
     line_color: int | str | None = Field(default=None, description="Border/line color swatch (0..127), '#RRGGBB', or name.")
+    border_color: int | str | None = Field(default=None, description="Frame/bezel border color swatch (0..127), '#RRGGBB', or name.")
+    off_back_color: int | str | None = Field(default=None, description="OFF state background color swatch, '#RRGGBB', or name.")
+    on_back_color: int | str | None = Field(default=None, description="ON state background color swatch, '#RRGGBB', or name.")
+    off_text_color: int | str | None = Field(default=None, description="OFF state text color swatch, '#RRGGBB', or name.")
+    on_text_color: int | str | None = Field(default=None, description="ON state text color swatch, '#RRGGBB', or name.")
     font_size: int | None = Field(default=None, description="Font size in points (e.g. 9, 10, 12, 14, 18, 24).")
     bold: bool | None = Field(default=None, description="Enable bold font via Font Format Setting.")
     image_path: str | None = Field(default=None, description="Disk image file path (.png/.bmp/.jpg) for Static Bitmap, Bitmap Button, or Dynamic Bitmap.")
+    off_image_path: str | None = Field(default=None, description="OFF state image file path for Bitmap Button / Dynamic Bitmap.")
+    on_image_path: str | None = Field(default=None, description="ON state image file path for Bitmap Button / Dynamic Bitmap.")
+    clock_mode: str | None = Field(default=None, description="Digital Clock mode ('time' or 'date').")
     states: list[dict[str, Any]] | None = Field(
         default=None,
         description="Multi-State Text Indicator states (e.g. [{'state': 0, 'text': 'IDLE', 'back_color': 'gray'}, {'state': 1, 'text': 'RUNNING', 'back_color': 'green'}]).",
     )
+    message_mode: str | None = Field(default=None, description="Multi-State Text Indicator trigger mode ('number' or 'bit').")
+    non_programmed_mode: str | None = Field(default=None, description="Multi-State non-programmed value display ('blank' or 'message').")
     pens: list[dict[str, Any]] | None = Field(
         default=None,
-        description="Line Trend Graph pens 1..16 (e.g. [{'tag_name': 'R10', 'legend': 'Oven Temp', 'color': 'red', 'log_data': True}]).",
+        description="Line Trend Graph pens 1..16 (e.g. [{'tag_name': 'OVEN_TEMP', 'legend': 'Oven Temp', 'color': 'red', 'log_data': True}]).",
     )
+    scale_min: int | float | None = Field(default=None, description="Minimum Y-axis scale value for 'Line Trend Graph'.")
+    scale_max: int | float | None = Field(default=None, description="Maximum Y-axis scale value for 'Line Trend Graph'.")
+    log_data: bool | None = Field(default=None, description="Enable SD/USB data logging on 'Line Trend Graph' (also enabled if any pen sets log_data=True).")
+    recipe_sheet: str | None = Field(default=None, description="Target Recipe Sheet name for 'Call Recipe' / 'Recipe' button. Alias: 'sheet_name'.")
+    recipe_mode: str | None = Field(default=None, description="Recipe button mode for 'Recipe' object.")
+    write_event_tag: str | None = Field(default=None, description="Optional write completion event tag for Recipe objects.")
+    qr_text: str | None = Field(default=None, description="Static URL or payload text for 'QR' code widget.")
+    error_level: str | None = Field(default=None, description="QR error correction level ('L', 'M', 'Q', 'H').")
+    qr_version: int | None = Field(default=None, description="QR symbol version size (1..40).")
+    show_confirm_buttons: bool | None = Field(default=None, description="Show or hide Confirm / Confirm All buttons on 'Alarm List'.")
     visibility_tag: str | None = Field(
         default=None,
         description="Option-tab Object Visibility discrete tag (supported on active/dynamic EA9 objects; static shapes like Static Bitmap/Rectangle have no Option tab — use Dynamic Bitmap for conditional images).",
     )
+    visibility_value: int | str | None = Field(default=None, description="Comparison value when visibility_tag uses numeric comparison.")
     password_groups: list[int] | None = Field(default=None, description="Password-tab allowed group numbers (1..8).")
 
 
@@ -236,7 +289,10 @@ class PasswordGroupInput(_FlexItemModel):
 class LanguageSlotInput(_FlexItemModel):
     slot: int | None = Field(default=None, description="Language slot number (1..9). Alias: 'language_number'.")
     name: str | None = Field(default=None, description="Language display name (e.g. 'English', 'Spanish').")
-    system_language: str | None = Field(default=None, description="EA9 System Language locale (e.g. 'English (United States)', 'Spanish (Mexico)').")
+    system_language: str | None = Field(
+        default=None,
+        description="EA9 System Language combo name (e.g. 'English', 'Spanish', 'French', 'German', 'Italian'; regional locales like 'English (United States)' normalize automatically).",
+    )
     font: str | None = Field(default=None, description="Default font family for this language (e.g. 'Arial', 'Tahoma').")
 
 
@@ -1090,11 +1146,17 @@ def create_server(
     def cmore_import_project_data(
         source_project_path: str,
         auto_complete: bool = True,
+        select_all: bool = True,
+        screen_numbers: list[int] | None = None,
+        databases: list[str] | None = None,
     ) -> dict[str, Any]:
         """Import reusable screens and databases from another `.eap9` project via File -> Import -> Project Data (40297)."""
         return controller.import_project_data(
             source_project_path=source_project_path,
             auto_complete=auto_complete,
+            select_all=select_all,
+            screen_numbers=screen_numbers,
+            databases=databases,
         )
 
     @mcp.tool()
@@ -1363,21 +1425,20 @@ def create_server(
             "1. Call `cmore_discover_environment` and `cmore_get_state`.\n"
             f"2. Convert the Do-more Element Documentation CSV ({domore_doc_csv or '<provide path>'}) using "
             "`cmore_convert_domore_tags` with protocol_id=2510 (Do-more Ethernet) and device_name='DEV001'.\n"
-            "3. Launch EA-PGM.exe (`cmore_launch`), configure Panel Manager (`cmore_open_setup('panel_manager')`) "
-            f"for Do-more Ethernet at {plc_ip}, and import the generated Tag CSV (`cmore_import_tag_database`).\n"
+            f"3. Launch EA-PGM.exe (`cmore_launch`), atomically create the project via `cmore_create_project` ({panel_model}, plc_ip='{plc_ip}'), "
+            "and import the generated Tag CSV (`cmore_import_tag_database`).\n"
             f"4. Plan screens with `cmore_plan_screen_layout(panel_model='{panel_model}', ...)`, place objects via "
-            "`cmore_place_objects_batch`, and test in `cmore_launch_simulator`."
+            "`cmore_place_objects_batch`, audit with `cmore_audit_project`, and test in `cmore_launch_simulator`."
         )
 
     @mcp.prompt()
     def setup_alarms_and_events(alarm_tags: str = "Alarm_EStop, Alarm_OverTemp") -> str:
-        """Guided workflow to generate Message & Event Manager CSVs for C-more EA9 alarms."""
+        """Guided workflow to generate and import BIFF8 .XLS Message & Event Manager databases for C-more EA9 alarms."""
         return (
             f"Configure C-more Ver 6.8 (EA9) alarms for tags: {alarm_tags}.\n"
-            "1. Generate numbered alarm messages with `cmore_generate_message_csv`.\n"
-            "2. Generate Event Manager alarm triggers with `cmore_generate_event_csv`.\n"
-            "3. Open Event Manager (`cmore_open_database('event_manager')`) or import via `cmore_run_menu_command('file.import.event_manager')`.\n"
-            "4. Place an `Alarm List` or `Call Alarm Screen` object via `cmore_place_objects_batch` and verify in `cmore_launch_simulator`."
+            "1. Generate numbered BIFF8 `.XLS` alarm messages with `cmore_generate_message_xls` and import via `cmore_import_message_database`.\n"
+            "2. Generate BIFF8 `.XLS` Event Manager alarm triggers with `cmore_generate_event_xls` and import via `cmore_import_event_manager`.\n"
+            "3. Place an `Alarm List` or `Call Alarm Screen` object via `cmore_place_objects_batch` and verify in `cmore_launch_simulator`."
         )
 
     @mcp.prompt()
@@ -1387,7 +1448,8 @@ def create_server(
             f"Design C-more EA9 HMI screen '{screen_name}' for {panel_model}:\n"
             f"1. Call `cmore_lookup_panel_models('{panel_model}')` and `cmore_lookup_hmi_objects()`.\n"
             "2. Call `cmore_plan_screen_layout` to calculate clean, non-overlapping object placements.\n"
-            "3. Create/configure the screen (`cmore_new_screen`, `cmore_configure_screen`), place objects (`cmore_place_objects_batch`), and verify visually with `cmore_screenshot`."
+            "3. Create/configure the screen (`cmore_manage_screen(action='new', ...)`, `cmore_configure_screen`), "
+            "place objects (`cmore_place_objects_batch`), verify geometry (`cmore_inspect_screen_objects`), and capture `cmore_screenshot`."
         )
 
     return mcp

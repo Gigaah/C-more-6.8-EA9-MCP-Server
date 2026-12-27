@@ -348,7 +348,7 @@ function New-WindowsShortcut {
 # ===========================================================================
 
 Clear-Host
-Write-Banner "C-more Programming Software Ver 6.8 (EA9) MCP Server - Installer V2.2"
+Write-Banner "C-more Programming Software Ver 6.8 (EA9) MCP Server - Installer V2.3"
 
 Write-Host ""
 Write-Host "  Welcome! This installer sets up everything needed for your AI" -ForegroundColor White

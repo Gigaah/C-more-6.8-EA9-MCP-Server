@@ -2,6 +2,35 @@
 
 All notable changes to `cmore-ea9-programmer-mcp` are documented in this file.
 
+## [2.3.0] - 2026-12-27
+
+### Fixed
+- **100% Zero-Touch Live Verification Hardening Across All `85 / 85` Tools (`EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe` on Windows 11 4K `250%` HiDPI)**:
+  - **Interactive Simulator Tiling, Value-Cell Targeting & Cross-Process Screen Switching (`cmore_launch_simulator`, `cmore_simulator_control`)**:
+    - `cmore_launch_simulator` now waits for the secondary `#32770` `Simulation` Tag/Screen List control window to spawn before tiling and repositions `EA9-Run` + `Simulation` non-overlapping side-by-side even on 4K `250%` displays where a centered `EA9-Run` canvas exceeds remaining side margin (`window_layout.tiled: true`).
+    - `cmore_simulator_control(action="set_tag")` auto-tiles windows, scrolls horizontal/vertical `SysListView32` (`cid=1005`) viewports so clicks land strictly inside the 4th `Value` subitem cell (never on the vertical scrollbar), handles Discrete double-click toggling idempotently alongside Numeric/ASCII `Edit` (`cid=1007`) entry, and verifies `after.value` against the requested value instead of unconditionally returning `ok: true`.
+    - `cmore_simulator_control(action="switch_screen")` replaces unmarshaled cross-process `LB_GETITEMRECT` pointers with cross-process UIA `ListItem` bounding-box double-clicks on `Screen List` (`cid=1008`), verifies `selected: true` readback, and detects runtime password prompts (`password_prompt_open`).
+  - **Selective & Full `Import Project Data` Automation (`cmore_import_project_data`)**:
+    - Added `select_all: bool = True`, `screen_numbers: list[int] | None = None`, and `databases: list[str] | None = None` parameters.
+    - Automates `Screen Data` (`cid=1444`), Win32 multi-select `ListBox` (`cid=1308`) `LB_SETSEL` (`0x0185`) clearing/selection (`1225`/`1226`), and Database checkboxes (`1708` Tag Name, `1709` Message, `1710` Event, `1711` Address Book, `1714` Recipe, `1291` Log Manager, `1445` Define Keypad), confirming overwrite popups zero-touch.
+  - **`Save Project As` Overwrite Confirmation (`cmore_save_project`)**: Automatically detects and confirms Win32 `#32770` `"Confirm Save As"` (`Yes`) when saving onto an existing `.eap9` path instead of leaving a modal dialog open.
+  - **PLC Device In-Place Rename & `<= 8`-Char Validation (`cmore_manage_plc_devices`)**: Automates `Panel Manager` (`SysTreeView32` `cid=1002`) right-click -> `Rename` (`r`) -> in-place label `Edit` (`cid=0`) commit in both `action="rename"` and `action="configure"`, enforces EA9's 8-character device-name limit upfront with a clear `ValueError`, and verifies the renamed node in `tree_nodes`.
+  - **Locale Normalization & Guaranteed Modal Cleanup on Error (`cmore_configure_languages`, `cmore_configure_passwords`)**: Normalizes regional locale strings (e.g. `"English (United States)"` -> `"English"`, `"Spanish (Mexico)"` -> `"Spanish"`) and wraps WinForms modal sessions in `try...except` dialog cleanup so invalid inputs never leave `EA-PGM.exe` blocked behind an open modal.
+  - **WinForms `"Import Library"` Automation & Clean `Screen Library` Inventory (`cmore_manage_libraries`)**:
+    - Automates EA9 v6.81's WinForms `Import Library` (`40370`) folder selection, `Select Library` tree targeting, `File List` row selection, and `Import` confirmation (with `User Sound` / `User Graphic` / `User Object` raw asset copy fallback for `.wav`/`.bmp`/`.olb9` files).
+    - Scopes `library_type="screen", action="list"` strictly to `Screen Library` template `SysListView32` (`cid=1715`), excluding `Project Screen List` (`cid=116`) and category filter (`cid=1714`).
+  - **`Line Trend Graph` `Save Log Data`, `Set Language` Slot & `Frame` Styling (`cmore_place_objects_batch`, `cmore_modify_screen_object`)**:
+    - Enables `Option`-tab `checkBox_SaveLogData` (`Save Log Data` + default `textBox_LogFileName`) when `log_data=True` is set either top-level or on any pen dict, and works during standalone `cmore_modify_screen_object(action="edit")` calls without re-passing `pens`.
+    - Wires `language_number` (`1..9`) on `Set Language` (`comboBox_PanelLanguage`) and `fill_color`/`line_color` on `Frame` (`uiColorPalette_InteriorColor` / `uiColorPalette_OutlineColor`).
+  - **WinForms `"Close"` Button Clicks & Safe Pre-Close Dialog Cancellation (`cmore_ui_action`, `cmore_close_project`)**:
+    - Checks parent HWND class for `WindowsForms10` in `click_control` so WinForms modal `"Close"` buttons always use physical screen-click activation rather than no-op UIA `InvokePattern.Invoke()`.
+    - `cmore_close_project` cancels unrelated pre-existing modals (such as `"Communication Config"`) via `Cancel`/`Close`/`WM_CLOSE` rather than clicking `OK` in a loop, reserving `Yes`/`No` strictly for `"Save changes"` prompts.
+  - **Long-Session COM/UIA Pointer Stability & Process Group Isolation (`win_uia.py`)**: Deterministically clears transient UIA element caches and runs `gc.collect()` on the STA thread after `inspect_controls` and `configure_ea9_object_dialog`, and spawns child processes with `CREATE_NEW_PROCESS_GROUP`.
+  - **Complete `HmiObjectPlacementInput` Schema Exposure (`35+` Properties), Event Action Aliases & V2.3 Prompts (`server.py`, `cmore_xls_recipe.py`)**:
+    - Exposed all `45+` supported object placement properties (`object_name`, `mode`, `target_screen`, `popup_screen`, `title_text`, `modal`, `language_number`, `read_tag`, `write_tag`, `open_tag`, `close_tag`, `sp_tag`, `pv_tag`, `output_tag`, `mode_tag`, `alarm_tag`, `total_digits`, `fractional_digits`, `leading_zeros`, `alignment`, `display_frame`, `transparent`, `line_width`, `off_image_path`, `on_image_path`, `scale_min`, `scale_max`, `log_data`, `recipe_sheet`, `qr_text`, `error_level`, `qr_version`, `show_confirm_buttons`, etc.) in MCP JSON Schema.
+    - Added `'Beep'` -> `'Sound'`, `'PopupMessage'` -> `'MessageBox'`, and `'Backlight Off'` -> `'Backlight'` aliases in `cmore_generate_event_xls` and updated all 3 `@mcp.prompt()` workflows to BIFF8 `.XLS` & atomic `cmore_create_project`.
+- **Single-File Windows 11 Self-Extracting Installer (`V2.3`)**: `dist/C-more-6.8-EA9-MCP-InstallerV2.3.cmd` and `dist/C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt`.
+
 ## [2.2.0] - 2026-12-27
 
 ### Added

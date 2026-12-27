@@ -1,6 +1,6 @@
 # C-more 6.8 EA9 MCP Server
 
-Production Windows 11 **Model Context Protocol (MCP)** server (`v2.2.0` — **85 tools, 4 resources, 3 prompts**) for automating **AutomationDirect C-more Programming Software Ver 6.8** (`C-more_EA9_V6\EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe` Project Simulator) across **C-more EA9 Series Touch Panels & Headless HDMI HMIs** (`EA9-T6CL-R`, `EA9-T6CL`, `EA9-T7CL-R`, `EA9-T7CL`, `EA9-T8CL`, `EA9-T10CL`, `EA9-T10WCL`, `EA9-T12CL`, `EA9-T15CL-R`, `EA9-T15CL`, `EA9-RHMI`) in **Google Antigravity**, Claude Desktop, and Cursor.
+Production Windows 11 **Model Context Protocol (MCP)** server (`v2.3.0` — **85 tools, 4 resources, 3 prompts**) for automating **AutomationDirect C-more Programming Software Ver 6.8** (`C-more_EA9_V6\EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe` Project Simulator) across **C-more EA9 Series Touch Panels & Headless HDMI HMIs** (`EA9-T6CL-R`, `EA9-T6CL`, `EA9-T7CL-R`, `EA9-T7CL`, `EA9-T8CL`, `EA9-T10CL`, `EA9-T10WCL`, `EA9-T12CL`, `EA9-T15CL-R`, `EA9-T15CL`, `EA9-RHMI`) in **Google Antigravity**, Claude Desktop, and Cursor.
 
 Built on top of the battle-tested **C-more v2.78 (EA7) V5.1 MCP Server** and every live lesson learned across 6 dense-screen HMI test passes — upgraded for C-more 6.8's `.eap9` projects, direct Win32 object creation commands (`50001..50255`), `.NET WinForms` (`ManagedPPG_EA*.dll`) property dialogs, and docked `DataGridView` `Property List`.
 
@@ -8,16 +8,16 @@ Coexists cleanly alongside **`cmore-programmer`** (EA7 v2.78) and **`domore-desi
 
 ---
 
-## One-Click Windows 11 Installation (`V2.2`)
+## One-Click Windows 11 Installation (`V2.3`)
 
 Double-click the single-file self-extracting installer in [`dist/`](dist/) (runs as a standard Windows user — **zero UAC elevation required**):
 
-- **Installer:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.2.cmd`](dist/C-more-6.8-EA9-MCP-InstallerV2.2.cmd)
-- **Revision & Checksum History:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.2-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.2-Revision-Notes--And-SHA256-Hashes.txt)
+- **Installer:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.3.cmd`](dist/C-more-6.8-EA9-MCP-InstallerV2.3.cmd)
+- **Revision & Checksum History:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt)
 
 Verify integrity in Windows PowerShell:
 ```powershell
-Get-FileHash .\dist\C-more-6.8-EA9-MCP-InstallerV2.2.cmd -Algorithm SHA256
+Get-FileHash .\dist\C-more-6.8-EA9-MCP-InstallerV2.3.cmd -Algorithm SHA256
 ```
 
 The 6-stage `SmartInstaller.ps1` wizard automatically:
@@ -30,7 +30,7 @@ The 6-stage `SmartInstaller.ps1` wizard automatically:
 
 ---
 
-## Core Capabilities (V2.2 — 85 Tools)
+## Core Capabilities (V2.3 — 85 Tools, 100% Zero-Touch Verified)
 
 ### 1. Hybrid CSV + BIFF8 `.XLS` + UTF-16 Recipe Engines & Expanded PLC Tag Bridges
 - **Verified 9-Column C-more EA9 v6.8 Tag CSV Engine** (`cmore_generate_tag_csv`, `cmore_parse_tag_csv`, `cmore_validate_tags`, `cmore_import_tag_database`, `cmore_export_tag_database`):
@@ -63,8 +63,8 @@ The 6-stage `SmartInstaller.ps1` wizard automatically:
 
 ```text
 ├── dist/
-│   ├── C-more-6.8-EA9-MCP-InstallerV2.2.cmd
-│   └── C-more-6.8-EA9-MCP-InstallerV2.2-Revision-Notes--And-SHA256-Hashes.txt
+│   ├── C-more-6.8-EA9-MCP-InstallerV2.3.cmd
+│   └── C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt
 ├── src/cmore_ea9_programmer_mcp/
 │   ├── server.py             # FastMCP server (85 tools, 4 resources, 3 prompts, HTTP port 8767)
 │   ├── cmore_controller.py   # High-level EA-PGM.exe v6.8 & EA-Run.exe orchestration
@@ -105,8 +105,12 @@ To rebuild the single-file self-extracting `.cmd` installer after making changes
 
 ---
 
-## Revision History (`V1.0` -> `V2.2`)
+## Revision History (`V1.0` -> `V2.3`)
 
+- **`V2.3` (`v2.3.0` — 2026-12-27) — 100% Zero-Touch `85 / 85` Live Verification Hardening:**
+  - Live-tested all `85 / 85` tools and `4 / 4` resources end-to-end against `EA-PGM.exe` `v6.81.0.0` and `EA-Run.exe` `v6.81.0.0` on Windows 11 4K `250%` HiDPI and resolved all 12 zero-touch edge cases.
+  - Hardened `cmore_launch_simulator` & `cmore_simulator_control` (waits for `Simulation` control window before 4K side-by-side non-overlapping tiling, targets `SysListView32` 4th `Value` subitem cell with verified readback across Discrete/Numeric/ASCII tags, and uses cross-process UIA `ListItem` double-clicks for `switch_screen`).
+  - Added selective & full item checking (`select_all`, `screen_numbers`, `databases` via Win32 `LB_SETSEL`) in `cmore_import_project_data`, automatic `"Confirm Save As"` overwrite confirmation in `cmore_save_project`, in-place `SysTreeView32` PLC device rename + `<= 8`-char validation in `cmore_manage_plc_devices`, regional locale normalization + guaranteed `try...except` modal cleanup in `cmore_configure_languages` / `cmore_configure_passwords`, WinForms `"Import Library"` (`40370`) + raw `.wav`/`.bmp`/`.olb9` import & scoped `Screen Library` (`cid=1715`) listing in `cmore_manage_libraries`, `Option`-tab `checkBox_SaveLogData` (`log_data`), `Set Language` `language_number`, and `Frame` colors in `cmore_place_objects_batch` / `cmore_modify_screen_object`, parent-class WinForms `"Close"` screen-click activation in `cmore_ui_action`, safe non-save dialog cancellation in `cmore_close_project`, deterministic STA `gc.collect()` COM pointer cleanup, `'Beep'`/`'PopupMessage'`/`'Backlight Off'` Event XLS aliases, and full `45+`-field `HmiObjectPlacementInput` MCP JSON Schema exposure.
 - **`V2.2` (`v2.2.0` — 2026-12-27) — Multi-Agent Audit Hardening & 11 New Subsystems (`74` -> `85` Tools):**
   - Reconciled and live-verified every finding across independent Helium, Neon, and Carbon High-Reasoning verification audits on `EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe`.
   - Fixed MFC `CMFCToolBar` `View` Toolbar (`cid=269`) grid/snap toggles (`cmore_set_grid_options`), project-wide `Tag Name Database` (`40396`) tag inventory in `cmore_get_project_diagnostics` + `with_unused=True` default in `cmore_export_tag_database`, mixed `<INTERNAL>` + PLC Tag CSV import (`radioButton_Device_All`), native CLICK (`113`/`107`) vs 1-origin Modbus (`211`/`200`) address translation, Do-more `2511` nickname preservation (`"TimerAcc"`), case-insensitive DataType & Event Action normalization, literal `\\n` unescaping, `Rectangle` `FillOff` swatch, `Multi-State Text Indicator` state `0` & `BlankMessage` default, `Calendar` (`50231` Date mode), `Static Bitmap` `image_path`, all multi-tag objects, explicit `screen_number` creation & `Define Keypad` (`#11000+`) recovery, partial `x`/`y`/`width`/`height` moves, auto-tiled `EA-Run.exe` Simulator screenshots, rich Pydantic MCP item schemas, and all 11 live panel safety interlocks.
@@ -124,7 +128,7 @@ To rebuild the single-file self-extracting `.cmd` installer after making changes
 - **`V1.0` (`v1.0.0` — 2026-12-26) — Initial Production Release (`41` Tools):**
   - Direct Win32 object creation (`50001..50255`), `.NET WinForms` (`ManagedPPG_EA*.dll`) non-blocking dialog engine, sub-second 1px `Property List` `DataGridView` geometry, 9-column EA9 Tag CSV two-step Import/Export, hardware safety interlocks, and single-file Windows 11 self-extracting `.cmd` installer.
 
-Full release notes & SHA-256 checksum history: [`CHANGELOG.md`](CHANGELOG.md) and [`dist/C-more-6.8-EA9-MCP-InstallerV2.2-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.2-Revision-Notes--And-SHA256-Hashes.txt).
+Full release notes & SHA-256 checksum history: [`CHANGELOG.md`](CHANGELOG.md) and [`dist/C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt).
 
 ## License
 

@@ -872,3 +872,56 @@ def test_v22_safety_and_11_new_controller_tools_mock(tmp_path: Path) -> None:
 
     cls = ctrl.close_project(save_changes=False, exit_app=False)
     assert cls["ok"] is True
+
+
+def test_v23_zero_touch_regressions(tmp_path: Path) -> None:
+    import cmore_ea9_programmer_mcp as pkg
+    from cmore_ea9_programmer_mcp.server import HmiObjectPlacementInput
+
+    assert pkg.__version__ == "2.3.0"
+
+    # 1. Event XLS action aliases ('Beep', 'PopupMessage', 'Backlight Off')
+    evt_v23 = tmp_path / "evt_v23.xls"
+    generate_event_xls(
+        [
+            {
+                "name": "AliasActionsEvt",
+                "trigger_tag": "C1",
+                "actions": [
+                    {"action_type": "Beep"},
+                    {"action_type": "PopupMessage", "text": "Check Guard Door"},
+                    {"action_type": "Backlight Off"},
+                ],
+            }
+        ],
+        evt_v23,
+        mode="all",
+    )
+    parsed_v23 = parse_event_xls(evt_v23)
+    assert [a["action_type"] for a in parsed_v23["events"][0]["actions"]] == [
+        "Sound",
+        "MessageBox",
+        "Backlight",
+    ]
+
+    # 2. HmiObjectPlacementInput JSON schema exposes rich zero-touch placement fields
+    props = HmiObjectPlacementInput.model_json_schema()["properties"]
+    for expected_prop in (
+        "target_screen",
+        "mode",
+        "recipe_sheet",
+        "log_data",
+        "scale_min",
+        "scale_max",
+        "language_number",
+    ):
+        assert expected_prop in props
+
+    # 3. Upfront <= 8-char EA9 PLC device name validation
+    cfg = ServerConfig(backup_root=str(tmp_path / "b"), audit_log_path=str(tmp_path / "a.jsonl"))
+    ctrl = CmoreController(cfg, SafetyManager(cfg), backend=MockUIABackend())
+    with pytest.raises(ValueError, match="<= 8 characters"):
+        ctrl.manage_plc_devices("rename", device_name="DEV001", new_name="TOO_LONG_9")
+    with pytest.raises(ValueError, match="<= 8 characters"):
+        ctrl.manage_plc_devices("add", device_name="DEV_9CHAR")
+

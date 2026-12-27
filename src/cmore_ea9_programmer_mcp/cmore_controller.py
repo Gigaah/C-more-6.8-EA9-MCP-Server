@@ -319,6 +319,15 @@ class CmoreController:
                     break
                 time.sleep(0.35)
 
+            # Wait up to 3.0s for secondary '#32770' Simulation Tag/Screen List control window so tiling succeeds!
+            if sim is not None and hasattr(self.backend, "find_simulator_windows"):
+                ctrl_dl = time.time() + 3.0
+                while time.time() < ctrl_dl:
+                    swins = self.backend.find_simulator_windows()  # type: ignore[attr-defined]
+                    if swins.get("display") is not None and swins.get("control") is not None:
+                        break
+                    time.sleep(0.25)
+
             tile_info = (
                 self.backend.tile_simulator_windows()  # type: ignore[attr-defined]
                 if sim is not None and hasattr(self.backend, "tile_simulator_windows")
@@ -413,10 +422,36 @@ class CmoreController:
             dlg = self._wait_for_dialog(main, timeout=5.0)
             if dlg is None:
                 raise UIAutomationError("Save Project As dialog did not appear.")
-            res = self.backend.complete_file_dialog(dlg.handle, str(target_path), mode="save")
-            time.sleep(0.8)
-            self.safety.record_audit("cmore_save_project_as", target=str(target_path))
-            return {"ok": True, "backup_path": backup, "dialog_result": res, "state": self.get_state()}
+            save_dlg_h = dlg.handle
+            res = self.backend.complete_file_dialog(save_dlg_h, str(target_path), mode="save")
+            dismissed_save: list[str] = []
+            overwrite_dl = time.time() + 3.0
+            while time.time() < overwrite_dl:
+                time.sleep(0.20)
+                cur_d = self.backend.get_active_dialog(main.handle, main.pid)
+                if cur_d is None:
+                    break
+                if cur_d.handle != save_dlg_h and cur_d.class_name == "#32770":
+                    clicked_ow = False
+                    for bname in ("Yes", "&Yes", "OK"):
+                        try:
+                            self.backend.click_control(cur_d.handle, ControlSpec(name=bname, control_type="Button"))
+                            dismissed_save.append(f"{cur_d.title}:{bname}")
+                            clicked_ow = True
+                            break
+                        except Exception:
+                            continue
+                    if not clicked_ow:
+                        self.backend.send_keys(cur_d.handle, "y", focus_first=False)
+                        dismissed_save.append(f"{cur_d.title}:key_y")
+            self.safety.record_audit("cmore_save_project_as", target=str(target_path), details={"dismissed": dismissed_save})
+            return {
+                "ok": True,
+                "backup_path": backup,
+                "dialog_result": res,
+                "dismissed_dialogs": dismissed_save,
+                "state": self.get_state(),
+            }
 
         self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["file.save_project"])
         time.sleep(0.8)
@@ -1309,7 +1344,8 @@ class CmoreController:
                     "off_image_path": obj.get("off_image_path"),
                     "on_image_path": obj.get("on_image_path"),
                     "target_screen": obj.get("target_screen"),
-                    "mode": obj.get("mode"),
+                    "mode": obj.get("mode") if obj.get("mode") is not None else obj.get("button_type"),
+                    "language_number": obj.get("language_number"),
                     "total_digits": obj.get("total_digits") if obj.get("total_digits") is not None else obj.get("digits"),
                     "fractional_digits": obj.get("fractional_digits") if obj.get("fractional_digits") is not None else obj.get("decimals"),
                     "leading_zeros": bool(raw_lz) if raw_lz is not None else None,
@@ -1340,7 +1376,7 @@ class CmoreController:
                     "scale_min": obj.get("scale_min"),
                     "scale_max": obj.get("scale_max"),
                     "log_data": obj.get("log_data"),
-                    "recipe_sheet": obj.get("recipe_sheet"),
+                    "recipe_sheet": obj.get("recipe_sheet") if obj.get("recipe_sheet") is not None else obj.get("sheet_name"),
                     "recipe_mode": obj.get("recipe_mode"),
                     "write_event_tag": obj.get("write_event_tag"),
                     "popup_screen": obj.get("popup_screen"),
@@ -3317,6 +3353,9 @@ class CmoreController:
         source_project_path: str,
         *,
         auto_complete: bool = True,
+        select_all: bool = True,
+        screen_numbers: list[int] | None = None,
+        databases: list[str] | None = None,
     ) -> dict[str, Any]:
         """Import reusable screens/databases from another `.eap9` project via File -> Import -> Project Data (40297)."""
         self.safety.check_write_allowed("cmore_import_project_data", target=source_project_path, is_live_panel_action=False)
@@ -3344,6 +3383,110 @@ class CmoreController:
 
         wiz_info = wiz.to_dict()
         if auto_complete:
+            import ctypes
+
+            class _PT(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+            class _RC(ctypes.Structure):
+                _fields_ = [
+                    ("left", ctypes.c_long),
+                    ("top", ctypes.c_long),
+                    ("right", ctypes.c_long),
+                    ("bottom", ctypes.c_long),
+                ]
+
+            want_screens = (screen_numbers is not None and len(screen_numbers) > 0) or (
+                select_all and databases is None
+            )
+            db_cid_map: dict[str, int] = {
+                "tag_name": 1708,
+                "tag": 1708,
+                "tags": 1708,
+                "message": 1709,
+                "messages": 1709,
+                "event": 1710,
+                "event_manager": 1710,
+                "events": 1710,
+                "address_book": 1711,
+                "recipe": 1714,
+                "recipes": 1714,
+                "log_manager": 1291,
+                "keypad": 1445,
+                "define_keypad": 1445,
+            }
+
+            if hasattr(self.backend, "_enum_hwnd_controls") and hasattr(self.backend, "_set_checkbox_hwnd"):
+                u32 = getattr(self.backend, "_user32", None)
+                wctrls = {c.ctrl_id: c for c in self.backend._enum_hwnd_controls(wiz.handle, visible_only=False)}  # type: ignore[attr-defined]
+
+                # 1) Select Screen Data (cid=1444) + screens in ListBox (cid=1308)
+                if want_screens and 1444 in wctrls and wctrls[1444].enabled:
+                    self.backend._set_checkbox_hwnd(wctrls[1444].hwnd, True)  # type: ignore[attr-defined]
+                    steps.append("checked:Screen_Data(1444)")
+                    time.sleep(0.18)
+                    wctrls = {c.ctrl_id: c for c in self.backend._enum_hwnd_controls(wiz.handle, visible_only=False)}  # type: ignore[attr-defined]
+                    lb_1308 = wctrls.get(1308)
+                    if screen_numbers and lb_1308 is not None and u32 is not None:
+                        # ListBox 1308 is a Win32 multi-select ListBox (LBS_EXTENDEDSEL / LBS_MULTIPLESEL):
+                        # LB_SETSEL (0x0185) wParam=0, lParam=-1 clears default row-0 selection; wParam=1, lParam=i selects row i!
+                        self.backend._send_msg_timeout(lb_1308.hwnd, 0x0185, 0, -1)  # LB_SETSEL clear all  # type: ignore[attr-defined]
+                        if 1226 in wctrls:
+                            u32.PostMessageW(int(wctrls[1226].hwnd), 0x00F5, 0, 0)
+                        time.sleep(0.10)
+                        want_set = {int(s) for s in screen_numbers}
+                        cnt = self.backend._send_msg_timeout(lb_1308.hwnd, 0x018B, 0, 0)  # type: ignore[attr-defined]
+                        for i in range(max(0, cnt)):
+                            tl = self.backend._send_msg_timeout(lb_1308.hwnd, 0x018A, i, 0)  # type: ignore[attr-defined]
+                            bf = ctypes.create_unicode_buffer(max(1, tl) + 2)
+                            self.backend._send_msg_timeout(lb_1308.hwnd, 0x0189, i, ctypes.addressof(bf))  # type: ignore[attr-defined]
+                            raw_lbl = bf.value.strip()
+                            tok = raw_lbl.split("-", 1)[0].strip().lstrip("#")
+                            if tok.isdigit() and int(tok) in want_set:
+                                self.backend._send_msg_timeout(lb_1308.hwnd, 0x0197, i, 0)  # LB_SETTOPINDEX  # type: ignore[attr-defined]
+                                sel_rc = self.backend._send_msg_timeout(lb_1308.hwnd, 0x0185, 1, i)  # LB_SETSEL select i  # type: ignore[attr-defined]
+                                if sel_rc == -1 and hasattr(self.backend, "_window_from_handle"):
+                                    # Single-select fallback via cross-process safe UIA ListItem rectangle
+                                    try:
+                                        w_lb = self.backend._window_from_handle(lb_1308.hwnd)  # type: ignore[attr-defined]
+                                        litems = list(w_lb.children())
+                                        if i < len(litems):
+                                            ir = litems[i].rectangle()
+                                            self.backend.bring_to_foreground(wiz.handle)
+                                            self.backend.click_screen((ir.left + ir.right) // 2, (ir.top + ir.bottom) // 2)
+                                    except Exception:
+                                        pass
+                                wp_sel = ((1 & 0xFFFF) << 16) | (1308 & 0xFFFF)
+                                self.backend._send_msg_timeout(wiz.handle, 0x0111, wp_sel, lb_1308.hwnd)  # LBN_SELCHANGE  # type: ignore[attr-defined]
+                                steps.append(f"checked_screen:{int(tok)}")
+                                time.sleep(0.08)
+                    elif lb_1308 is not None and u32 is not None:
+                        self.backend._send_msg_timeout(lb_1308.hwnd, 0x0185, 1, -1)  # LB_SETSEL select all  # type: ignore[attr-defined]
+                        if 1225 in wctrls:
+                            u32.PostMessageW(int(wctrls[1225].hwnd), 0x00F5, 0, 0)
+                        wp_sel = ((1 & 0xFFFF) << 16) | (1308 & 0xFFFF)
+                        self.backend._send_msg_timeout(wiz.handle, 0x0111, wp_sel, lb_1308.hwnd)  # type: ignore[attr-defined]
+                        steps.append("selected_all_screens(1308)")
+                        time.sleep(0.12)
+
+                # 2) Select Database checkboxes
+                target_db_cids: set[int] = set()
+                if databases is not None:
+                    for db_key in databases:
+                        k_norm = db_key.strip().lower().replace(" ", "_").replace("-", "_")
+                        if k_norm in db_cid_map:
+                            target_db_cids.add(db_cid_map[k_norm])
+                elif select_all and screen_numbers is None:
+                    target_db_cids = {1708, 1709, 1710, 1711, 1714, 1291, 1445}
+
+                wctrls = {c.ctrl_id: c for c in self.backend._enum_hwnd_controls(wiz.handle, visible_only=False)}  # type: ignore[attr-defined]
+                for cid_db in sorted(target_db_cids):
+                    ctrl_db = wctrls.get(cid_db)
+                    if ctrl_db is not None and ctrl_db.enabled:
+                        self.backend._set_checkbox_hwnd(ctrl_db.hwnd, True)  # type: ignore[attr-defined]
+                        steps.append(f"checked_db:{ctrl_db.text or cid_db}")
+                        time.sleep(0.06)
+
             for bn in ("Import", "OK"):
                 try:
                     self.backend.click_control(wiz.handle, ControlSpec(name=bn, control_type="Button"))
@@ -3351,13 +3494,35 @@ class CmoreController:
                     break
                 except Exception:
                     continue
-            time.sleep(0.8)
-            dismissed = self._dismiss_dialogs(main, max_rounds=5)
-            steps.extend([f"dismissed:{d}" for d in dismissed])
+
+            # Confirm any overwrite prompts ('Yes' / 'Yes to All' / 'OK') until Import Project Data closes
+            imp_dl = time.time() + 8.0
+            while time.time() < imp_dl:
+                time.sleep(0.25)
+                cur_d = self.backend.get_active_dialog(main.handle, main.pid)
+                if cur_d is None:
+                    break
+                if cur_d.handle == wiz.handle:
+                    # Wizard still waiting or disabled OK if source had 0 matching items
+                    self.backend.close_window(wiz.handle)
+                    steps.append("closed_unsubmitted_wizard")
+                    break
+                clicked_p = False
+                for pbtn in ("Yes to All", "Yes", "&Yes", "OK"):
+                    try:
+                        self.backend.click_control(cur_d.handle, ControlSpec(name=pbtn, control_type="Button"))
+                        steps.append(f"dismissed:{cur_d.title}:{pbtn}")
+                        clicked_p = True
+                        break
+                    except Exception:
+                        continue
+                if not clicked_p:
+                    self.backend.close_window(cur_d.handle)
+                    steps.append(f"closed:{cur_d.title}")
 
         self.safety.record_audit("cmore_import_project_data", target=str(src), details={"steps": steps})
         return {
-            "ok": True,
+            "ok": "closed_unsubmitted_wizard" not in steps,
             "source_project_path": str(src),
             "auto_completed": auto_complete,
             "wizard_dialog": wiz_info,
@@ -3510,88 +3675,97 @@ class CmoreController:
 
         applied: list[str] = []
         specified_slots: set[int] = set()
-        if keypad_type:
-            try:
-                self.backend.select_combo(dlg.handle, ControlSpec(automation_id="comboBox_Keypad"), item_text=keypad_type)
-                applied.append(f"keypad_type:{keypad_type}")
-            except Exception as exc:
-                applied.append(f"keypad_type_warn:{exc}")
-
-        def _set_pw_numeric(slot: int, pin_str: str) -> None:
-            if hasattr(self.backend, "_window_from_handle") and hasattr(self.backend, "_user32") and self.backend._user32:  # type: ignore[attr-defined]
-                w_d = self.backend._window_from_handle(dlg.handle)  # type: ignore[attr-defined]
-                for d in w_d.descendants():
-                    if str(d.element_info.automation_id or "") == f"uiNumericTextBox_Static{slot}":
-                        for sub in d.descendants():
-                            if str(sub.element_info.automation_id or "") == "textBox_Numeric" and sub.handle:
-                                self.backend._send_msg_timeout(int(sub.handle), 0x000C, 0, pin_str)  # type: ignore[attr-defined]
-                                r = sub.rectangle()
-                                self.backend.click_screen((r.left + r.right) // 2, (r.top + r.bottom) // 2)
-                                time.sleep(0.03)
-                                self.backend.send_keys(dlg.handle, "{END}{SPACE}{BACKSPACE}", focus_first=False)
-                                return
-            self.backend.set_control_text(dlg.handle, ControlSpec(automation_id=f"uiNumericTextBox_Static{slot}"), pin_str)
-
-        def _set_pw_tag(slot: int, tag_str: str) -> None:
-            if hasattr(self.backend, "_window_from_handle"):
-                w_d = self.backend._window_from_handle(dlg.handle)  # type: ignore[attr-defined]
-                for d in w_d.descendants():
-                    if str(d.element_info.automation_id or "") == f"uiTagControl_PasswordTag{slot}" and d.handle:
-                        self.backend.set_tag_combo(int(d.handle), ControlSpec(automation_id="comboBox_TagSelect"), tag_str)
-                        return
-            self.backend.set_tag_combo(dlg.handle, ControlSpec(automation_id=f"uiTagControl_PasswordTag{slot}"), tag_str)
-
-        for idx, g in enumerate(groups or [], start=1):
-            slot = int(g.get("group", g.get("group_number", g.get("slot", g.get("id", idx)))))
-            if not (1 <= slot <= 8):
-                raise ValueError(f"Password group number must be 1..8 (got {slot}).")
-            specified_slots.add(slot)
-            enabled = g.get("enabled", True)
-            gname = "" if enabled is False else str(g.get("name", g.get("group_name", f"Group{slot}"))).strip()[:20]
-            self.backend.set_control_text(dlg.handle, ControlSpec(automation_id=f"textBox_GroupName{slot}"), gname)
-            if not gname:
-                applied.append(f"group[{slot}]:cleared")
-                continue
-            pw_tag = g.get("password_tag", g.get("tag_name", g.get("tag")))
-            pw_val = g.get("password", g.get("pin"))
-            if pw_tag:
-                self.backend.click_control(dlg.handle, ControlSpec(automation_id=f"radioButton_TagName{slot}"))
-                time.sleep(0.05)
-                _set_pw_tag(slot, str(pw_tag))
-                applied.append(f"group[{slot}]:{gname}(tag={pw_tag})")
-            elif pw_val is not None:
-                pin_s = str(pw_val).strip()
-                if not pin_s.isdigit():
-                    raise ValueError(
-                        f"EA9 static password for group {slot} ({gname!r}) must be numeric digits (got {pw_val!r})."
-                    )
-                self.backend.click_control(dlg.handle, ControlSpec(automation_id=f"radioButton_Static{slot}"))
-                time.sleep(0.05)
-                _set_pw_numeric(slot, pin_s)
-                applied.append(f"group[{slot}]:{gname}(static_pin_set)")
-            else:
-                applied.append(f"group[{slot}]:{gname}")
-
-        if clear_unspecified:
-            for slot in range(1, 9):
-                if slot not in specified_slots:
-                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id=f"textBox_GroupName{slot}"), "")
-                    applied.append(f"group[{slot}]:cleared")
-
-        # Read back current group names before closing
         readback_groups: list[dict[str, Any]] = []
-        if hasattr(self.backend, "_window_from_handle") and hasattr(self.backend, "_get_hwnd_text"):
-            try:
-                w_d = self.backend._window_from_handle(dlg.handle)  # type: ignore[attr-defined]
-                by_aid = {str(d.element_info.automation_id or ""): d for d in w_d.descendants() if d.element_info.automation_id}
+        try:
+            if keypad_type:
+                try:
+                    self.backend.select_combo(dlg.handle, ControlSpec(automation_id="comboBox_Keypad"), item_text=keypad_type)
+                    applied.append(f"keypad_type:{keypad_type}")
+                except Exception as exc:
+                    applied.append(f"keypad_type_warn:{exc}")
+
+            def _set_pw_numeric(slot: int, pin_str: str) -> None:
+                if hasattr(self.backend, "_window_from_handle") and hasattr(self.backend, "_user32") and self.backend._user32:  # type: ignore[attr-defined]
+                    w_d = self.backend._window_from_handle(dlg.handle)  # type: ignore[attr-defined]
+                    for d in w_d.descendants():
+                        if str(d.element_info.automation_id or "") == f"uiNumericTextBox_Static{slot}":
+                            for sub in d.descendants():
+                                if str(sub.element_info.automation_id or "") == "textBox_Numeric" and sub.handle:
+                                    self.backend._send_msg_timeout(int(sub.handle), 0x000C, 0, pin_str)  # type: ignore[attr-defined]
+                                    r = sub.rectangle()
+                                    self.backend.click_screen((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+                                    time.sleep(0.03)
+                                    self.backend.send_keys(dlg.handle, "{END}{SPACE}{BACKSPACE}", focus_first=False)
+                                    return
+                self.backend.set_control_text(dlg.handle, ControlSpec(automation_id=f"uiNumericTextBox_Static{slot}"), pin_str)
+
+            def _set_pw_tag(slot: int, tag_str: str) -> None:
+                if hasattr(self.backend, "_window_from_handle"):
+                    w_d = self.backend._window_from_handle(dlg.handle)  # type: ignore[attr-defined]
+                    for d in w_d.descendants():
+                        if str(d.element_info.automation_id or "") == f"uiTagControl_PasswordTag{slot}" and d.handle:
+                            self.backend.set_tag_combo(int(d.handle), ControlSpec(automation_id="comboBox_TagSelect"), tag_str)
+                            return
+                self.backend.set_tag_combo(dlg.handle, ControlSpec(automation_id=f"uiTagControl_PasswordTag{slot}"), tag_str)
+
+            for idx, g in enumerate(groups or [], start=1):
+                slot = int(g.get("group", g.get("group_number", g.get("slot", g.get("id", idx)))))
+                if not (1 <= slot <= 8):
+                    raise ValueError(f"Password group number must be 1..8 (got {slot}).")
+                specified_slots.add(slot)
+                enabled = g.get("enabled", True)
+                gname = "" if enabled is False else str(g.get("name", g.get("group_name", f"Group{slot}"))).strip()[:20]
+                self.backend.set_control_text(dlg.handle, ControlSpec(automation_id=f"textBox_GroupName{slot}"), gname)
+                if not gname:
+                    applied.append(f"group[{slot}]:cleared")
+                    continue
+                pw_tag = g.get("password_tag", g.get("tag_name", g.get("tag")))
+                pw_val = g.get("password", g.get("pin"))
+                if pw_tag:
+                    self.backend.click_control(dlg.handle, ControlSpec(automation_id=f"radioButton_TagName{slot}"))
+                    time.sleep(0.05)
+                    _set_pw_tag(slot, str(pw_tag))
+                    applied.append(f"group[{slot}]:{gname}(tag={pw_tag})")
+                elif pw_val is not None:
+                    pin_s = str(pw_val).strip()
+                    if not pin_s.isdigit():
+                        raise ValueError(
+                            f"EA9 static password for group {slot} ({gname!r}) must be numeric digits (got {pw_val!r})."
+                        )
+                    self.backend.click_control(dlg.handle, ControlSpec(automation_id=f"radioButton_Static{slot}"))
+                    time.sleep(0.05)
+                    _set_pw_numeric(slot, pin_s)
+                    applied.append(f"group[{slot}]:{gname}(static_pin_set)")
+                else:
+                    applied.append(f"group[{slot}]:{gname}")
+
+            if clear_unspecified:
                 for slot in range(1, 9):
-                    tb = by_aid.get(f"textBox_GroupName{slot}")
-                    gn = self.backend._get_hwnd_text(int(tb.handle)).strip() if (tb is not None and tb.handle) else ""  # type: ignore[attr-defined]
-                    readback_groups.append({"group": slot, "name": gn, "configured": bool(gn)})
+                    if slot not in specified_slots:
+                        self.backend.set_control_text(dlg.handle, ControlSpec(automation_id=f"textBox_GroupName{slot}"), "")
+                        applied.append(f"group[{slot}]:cleared")
+
+            # Read back current group names before closing
+            if hasattr(self.backend, "_window_from_handle") and hasattr(self.backend, "_get_hwnd_text"):
+                try:
+                    w_d = self.backend._window_from_handle(dlg.handle)  # type: ignore[attr-defined]
+                    by_aid = {str(d.element_info.automation_id or ""): d for d in w_d.descendants() if d.element_info.automation_id}
+                    for slot in range(1, 9):
+                        tb = by_aid.get(f"textBox_GroupName{slot}")
+                        gn = self.backend._get_hwnd_text(int(tb.handle)).strip() if (tb is not None and tb.handle) else ""  # type: ignore[attr-defined]
+                        readback_groups.append({"group": slot, "name": gn, "configured": bool(gn)})
+                except Exception:
+                    pass
+
+            closed = self._confirm_dialog_ok_and_wait_closed(main, dlg.handle, timeout=3.0)
+        except Exception:
+            try:
+                self.backend.close_window(dlg.handle)
+                time.sleep(0.25)
+                self._dismiss_dialogs(main, max_rounds=2)
             except Exception:
                 pass
-
-        closed = self._confirm_dialog_ok_and_wait_closed(main, dlg.handle, timeout=3.0)
+            raise
         self._dismiss_dialogs(main, max_rounds=3)
         self.safety.record_audit("cmore_configure_passwords", target="setup.configure_password", details={"applied": applied})
         return {"ok": True, "dialog_closed": closed, "applied": applied, "groups": readback_groups}
@@ -3616,6 +3790,14 @@ class CmoreController:
         act = action.strip().lower()
         if act not in ("list", "add", "configure", "delete", "rename"):
             raise ValueError(f"Unsupported manage_plc_devices action {action!r}. Valid: list, add, configure, delete, rename.")
+        if new_name is not None and len(new_name.strip()) > 8:
+            raise ValueError(
+                f"EA9 PLC device names must be <= 8 characters (got {new_name.strip()!r}, length {len(new_name.strip())})."
+            )
+        if act == "add" and len(device_name.strip()) > 8:
+            raise ValueError(
+                f"EA9 PLC device names must be <= 8 characters (got {device_name.strip()!r}, length {len(device_name.strip())})."
+            )
         if act != "list":
             self.safety.check_write_allowed("cmore_manage_plc_devices", target=f"{act}:{device_name}", is_live_panel_action=False)
 
@@ -3729,18 +3911,65 @@ class CmoreController:
                             pass
                     time.sleep(0.25)
                 applied.append(f"deleted:{target_dev_name}")
-            elif act == "rename" and new_name:
+            elif act in ("rename", "configure") and new_name and new_name.strip().lower() != target_dev_name.lower():
                 if dev_node is None:
                     self.backend.close_window(dlg.handle)
                     time.sleep(0.20)
                     return {"ok": False, "error": f"Device {target_dev_name!r} not found in Panel Manager."}
+                desired_nm = new_name.strip()
+                # Right-click device node in SysTreeView32 (cid=1002) -> 'r' ('Rename') spawns in-place Edit (cid=0)!
+                self.backend.bring_to_foreground(dlg.handle)
+                self.backend.click_screen(int(dev_node["center_x"]), int(dev_node["center_y"]), right=True)
+                time.sleep(0.22)
+                self.backend.send_keys(dlg.handle, "r", focus_first=False)
+                time.sleep(0.28)
+                ed_inplace = None
                 if hasattr(self.backend, "_enum_hwnd_controls"):
                     pmc_r = self.backend._enum_hwnd_controls(dlg.handle, visible_only=True)  # type: ignore[attr-defined]
-                    ed_devnm = next((c for c in pmc_r if c.class_name.lower() == "edit" and c.text.strip().lower() == target_dev_name.lower()), None)
-                    if ed_devnm is not None:
-                        self.backend._send_msg_timeout(ed_devnm.hwnd, 0x000C, 0, new_name.strip())  # type: ignore[attr-defined]
-                        applied.append(f"renamed:{target_dev_name}->{new_name.strip()}")
-                        target_dev_name = new_name.strip()
+                    ed_inplace = next(
+                        (
+                            c
+                            for c in pmc_r
+                            if c.class_name.lower() == "edit"
+                            and (c.ctrl_id == 0 or c.text.strip().lower() == target_dev_name.lower())
+                        ),
+                        None,
+                    )
+                if ed_inplace is not None:
+                    self.backend._send_msg_timeout(ed_inplace.hwnd, 0x000C, 0, desired_nm)  # type: ignore[attr-defined]
+                    self.backend.click_screen(
+                        (ed_inplace.rect.left + ed_inplace.rect.right) // 2,
+                        (ed_inplace.rect.top + ed_inplace.rect.bottom) // 2,
+                    )
+                    time.sleep(0.05)
+                    from .win_uia import escape_pywinauto_keys
+                    self.backend.send_keys(
+                        dlg.handle,
+                        "{HOME}+{END}" + escape_pywinauto_keys(desired_nm) + "{ENTER}",
+                        focus_first=False,
+                    )
+                else:
+                    from .win_uia import escape_pywinauto_keys
+                    self.backend.send_keys(dlg.handle, escape_pywinauto_keys(desired_nm) + "{ENTER}", focus_first=False)
+                time.sleep(0.25)
+                # Dismiss any validation popup if new_name is invalid
+                pop_rn = self.backend.get_active_dialog(main.handle, main.pid)
+                if pop_rn and pop_rn.handle != dlg.handle:
+                    for bn in ("OK", "Yes"):
+                        try:
+                            self.backend.click_control(pop_rn.handle, ControlSpec(name=bn, control_type="Button"))
+                            break
+                        except Exception:
+                            pass
+                    time.sleep(0.15)
+                tree_items = _get_tree_items()
+                if any(str(t.get("name") or "").strip().lower() == desired_nm.lower() for t in tree_items):
+                    applied.append(f"renamed:{target_dev_name}->{desired_nm}")
+                    target_dev_name = desired_nm
+                    dev_node = next(
+                        (t for t in tree_items if str(t.get("name") or "").strip().lower() == target_dev_name.lower()),
+                        None,
+                    )
 
             if act in ("add", "configure"):
                 if proto_lbl and not protocol_set_in_add_dlg and hasattr(self.backend, "_enum_hwnd_controls"):
@@ -3836,8 +4065,23 @@ class CmoreController:
                 if rem2 is not None:
                     self.backend.close_window(rem2.handle)
                     time.sleep(0.20)
-        self.safety.record_audit("cmore_manage_plc_devices", target=target_dev_name, details={"action": act, "applied": applied})
-        return {"ok": True, "action": act, "device_name": target_dev_name, "applied": applied, "tree_nodes": after_nodes, "dismissed_dialogs": []}
+        ok_dev = True
+        err_dev: str | None = None
+        if act == "rename" and new_name and not any(a.startswith("renamed:") for a in applied):
+            ok_dev = False
+            err_dev = f"Failed to rename PLC device {device_name!r} to {new_name!r} in Panel Manager."
+        self.safety.record_audit("cmore_manage_plc_devices", target=target_dev_name, details={"action": act, "applied": applied, "ok": ok_dev})
+        out_dev: dict[str, Any] = {
+            "ok": ok_dev,
+            "action": act,
+            "device_name": target_dev_name,
+            "applied": applied,
+            "tree_nodes": after_nodes,
+            "dismissed_dialogs": [],
+        }
+        if err_dev:
+            out_dev["error"] = err_dev
+        return out_dev
 
     def configure_languages(
         self,
@@ -3856,44 +4100,70 @@ class CmoreController:
             raise UIAutomationError("Language dialog (40407) did not appear.")
 
         applied: list[str] = []
-        for idx, lang in enumerate(languages or [], start=1):
-            slot = int(lang.get("slot", lang.get("language_number", lang.get("number", lang.get("id", idx)))))
-            if not (1 <= slot <= 9):
-                raise ValueError(f"Language slot must be 1..9 (got {slot}).")
-            lname = lang.get("name", lang.get("language_name"))
-            sys_lang = lang.get("system_language", lang.get("locale"))
-            font_nm = lang.get("font", lang.get("font_name"))
-            if lname is not None:
-                self.backend.set_control_text(dlg.handle, ControlSpec(automation_id=f"textBox_Language{slot}"), str(lname))
-                applied.append(f"lang[{slot}].name:{lname}")
-            if sys_lang is not None:
-                self.backend.select_combo(dlg.handle, ControlSpec(automation_id=f"comboBox_SystemLanguage{slot}"), item_text=str(sys_lang))
-                applied.append(f"lang[{slot}].system_language:{sys_lang}")
-            if font_nm is not None:
-                self.backend.select_combo(dlg.handle, ControlSpec(automation_id=f"comboBox_Font{slot}"), item_text=str(font_nm))
-                applied.append(f"lang[{slot}].font:{font_nm}")
-
         readback: list[dict[str, Any]] = []
-        if hasattr(self.backend, "_window_from_handle") and hasattr(self.backend, "_get_hwnd_text"):
+        try:
+            for idx, lang in enumerate(languages or [], start=1):
+                slot = int(lang.get("slot", lang.get("language_number", lang.get("number", lang.get("id", idx)))))
+                if not (1 <= slot <= 9):
+                    raise ValueError(f"Language slot must be 1..9 (got {slot}).")
+                lname = lang.get("name", lang.get("language_name"))
+                sys_lang = lang.get("system_language", lang.get("locale"))
+                font_nm = lang.get("font", lang.get("font_name"))
+                if lname is not None:
+                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id=f"textBox_Language{slot}"), str(lname))
+                    applied.append(f"lang[{slot}].name:{lname}")
+                if sys_lang is not None:
+                    raw_sl = str(sys_lang).strip()
+                    try:
+                        res_sl = self.backend.select_combo(
+                            dlg.handle,
+                            ControlSpec(automation_id=f"comboBox_SystemLanguage{slot}"),
+                            item_text=raw_sl,
+                        )
+                        applied.append(f"lang[{slot}].system_language:{res_sl.get('text', raw_sl)}")
+                    except Exception:
+                        base_sl = raw_sl.split("(", 1)[0].split("-", 1)[0].split("_", 1)[0].strip()
+                        if base_sl and base_sl.lower() != raw_sl.lower():
+                            res_sl = self.backend.select_combo(
+                                dlg.handle,
+                                ControlSpec(automation_id=f"comboBox_SystemLanguage{slot}"),
+                                item_text=base_sl,
+                            )
+                            applied.append(f"lang[{slot}].system_language:{res_sl.get('text', base_sl)}")
+                        else:
+                            raise
+                if font_nm is not None:
+                    self.backend.select_combo(dlg.handle, ControlSpec(automation_id=f"comboBox_Font{slot}"), item_text=str(font_nm))
+                    applied.append(f"lang[{slot}].font:{font_nm}")
+
+            if hasattr(self.backend, "_window_from_handle") and hasattr(self.backend, "_get_hwnd_text"):
+                try:
+                    w_d = self.backend._window_from_handle(dlg.handle)  # type: ignore[attr-defined]
+                    by_aid = {str(d.element_info.automation_id or ""): d for d in w_d.descendants() if d.element_info.automation_id}
+                    for slot in range(1, 10):
+                        tb = by_aid.get(f"textBox_Language{slot}")
+                        cb_s = by_aid.get(f"comboBox_SystemLanguage{slot}")
+                        cb_f = by_aid.get(f"comboBox_Font{slot}")
+                        readback.append(
+                            {
+                                "slot": slot,
+                                "name": self.backend._get_hwnd_text(int(tb.handle)).strip() if (tb and tb.handle) else "",  # type: ignore[attr-defined]
+                                "system_language": self.backend._get_hwnd_text(int(cb_s.handle)).strip() if (cb_s and cb_s.handle) else "",  # type: ignore[attr-defined]
+                                "font": self.backend._get_hwnd_text(int(cb_f.handle)).strip() if (cb_f and cb_f.handle) else "",  # type: ignore[attr-defined]
+                            }
+                        )
+                except Exception:
+                    pass
+
+            closed = self._confirm_dialog_ok_and_wait_closed(main, dlg.handle, timeout=3.0)
+        except Exception:
             try:
-                w_d = self.backend._window_from_handle(dlg.handle)  # type: ignore[attr-defined]
-                by_aid = {str(d.element_info.automation_id or ""): d for d in w_d.descendants() if d.element_info.automation_id}
-                for slot in range(1, 10):
-                    tb = by_aid.get(f"textBox_Language{slot}")
-                    cb_s = by_aid.get(f"comboBox_SystemLanguage{slot}")
-                    cb_f = by_aid.get(f"comboBox_Font{slot}")
-                    readback.append(
-                        {
-                            "slot": slot,
-                            "name": self.backend._get_hwnd_text(int(tb.handle)).strip() if (tb and tb.handle) else "",  # type: ignore[attr-defined]
-                            "system_language": self.backend._get_hwnd_text(int(cb_s.handle)).strip() if (cb_s and cb_s.handle) else "",  # type: ignore[attr-defined]
-                            "font": self.backend._get_hwnd_text(int(cb_f.handle)).strip() if (cb_f and cb_f.handle) else "",  # type: ignore[attr-defined]
-                        }
-                    )
+                self.backend.close_window(dlg.handle)
+                time.sleep(0.25)
+                self._dismiss_dialogs(main, max_rounds=2)
             except Exception:
                 pass
-
-        closed = self._confirm_dialog_ok_and_wait_closed(main, dlg.handle, timeout=3.0)
+            raise
         self._dismiss_dialogs(main, max_rounds=2)
         if default_language is not None:
             self.configure_panel_manager(default_language=int(default_language))
@@ -4500,32 +4770,173 @@ class CmoreController:
             if not file_path:
                 raise ValueError(f"action={act!r} requires file_path.")
             cmd_ie = "file.import.library" if act == "import" else "file.export.library"
-            if act == "import" and not Path(file_path).is_file():
+            src_p = Path(file_path).resolve()
+            if act == "import" and not src_p.is_file():
                 raise FileNotFoundError(f"Library file not found: {file_path}")
             self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS[cmd_ie])
             fdlg = self._wait_for_dialog(main, timeout=4.5)
             if fdlg is None:
                 raise UIAutomationError(f"Library {act} dialog did not appear.")
-            if fdlg.class_name == "#32770":
-                self.backend.complete_file_dialog(
-                    fdlg.handle,
-                    str(Path(file_path).resolve()),
-                    mode="open" if act == "import" else "save",
-                )
-            time.sleep(0.5)
-            dismissed = self._dismiss_dialogs(main, max_rounds=4)
-            return {"ok": True, "library_type": ltype, "action": act, "file_path": str(file_path), "dismissed_dialogs": dismissed}
+            steps_lib: list[str] = []
+            try:
+                if fdlg.class_name == "#32770":
+                    self.backend.complete_file_dialog(
+                        fdlg.handle,
+                        str(src_p),
+                        mode="open" if act == "import" else "save",
+                    )
+                    steps_lib.append("completed_win32_file_dialog")
+                elif "windowsforms" in fdlg.class_name.lower() and act == "import":
+                    # EA9 v6.81 WinForms 'Import Library' dialog:
+                    # 1) Select target library in SysTreeView32 ('User Sound Library' / 'User Graphic Library' / 'User Object Library')
+                    tree_label_map = {
+                        "sound": "User Sound",
+                        "graphic": "User Graphic",
+                        "object": "User Object",
+                        "screen": "Screen",
+                    }
+                    want_tree = tree_label_map.get(ltype, ltype)
+                    lib_ctrls = self.backend.inspect_controls(fdlg.handle, max_depth=5, max_controls=150)
+                    t_item = next(
+                        (
+                            c
+                            for c in lib_ctrls
+                            if c.get("control_type") == "TreeItem"
+                            and want_tree.lower() in str(c.get("name") or "").lower()
+                        ),
+                        None,
+                    )
+                    if t_item is not None:
+                        self.backend.bring_to_foreground(fdlg.handle)
+                        self.backend.click_screen(int(t_item["center_x"]), int(t_item["center_y"]))
+                        steps_lib.append(f"selected_tree:{t_item.get('name')}")
+                        time.sleep(0.18)
+
+                    # 2) Set 'Select a Folder:' Edit box (the Edit control next to 'Browse...') to src_p.parent
+                    if hasattr(self.backend, "_enum_hwnd_controls"):
+                        hctrls = self.backend._enum_hwnd_controls(fdlg.handle, visible_only=True)  # type: ignore[attr-defined]
+                        browse_btn = next((c for c in hctrls if "browse" in c.text.lower()), None)
+                        edits = [c for c in hctrls if ".edit." in c.class_name.lower() or c.class_name.lower() == "edit"]
+                        folder_ed = None
+                        if browse_btn is not None and edits:
+                            folder_ed = min(edits, key=lambda e: abs(e.rect.top - browse_btn.rect.top))
+                        elif edits:
+                            folder_ed = edits[-1]
+                        if folder_ed is not None:
+                            folder_str = str(src_p.parent)
+                            self.backend._send_msg_timeout(folder_ed.hwnd, 0x000C, 0, folder_str)  # type: ignore[attr-defined]
+                            self.backend.bring_to_foreground(fdlg.handle)
+                            self.backend.click_screen(
+                                (folder_ed.rect.left + folder_ed.rect.right) // 2,
+                                (folder_ed.rect.top + folder_ed.rect.bottom) // 2,
+                            )
+                            time.sleep(0.06)
+                            from .win_uia import escape_pywinauto_keys
+                            self.backend.send_keys(
+                                fdlg.handle,
+                                "{HOME}+{END}" + escape_pywinauto_keys(folder_str) + "{ENTER}{TAB}",
+                                focus_first=False,
+                            )
+                            steps_lib.append(f"folder:{folder_str}")
+                            time.sleep(0.35)
+
+                    # 3) Select matching file in 'File List:' SysListView32
+                    lib_ctrls2 = self.backend.inspect_controls(fdlg.handle, max_depth=5, max_controls=200)
+                    f_item = next(
+                        (
+                            c
+                            for c in lib_ctrls2
+                            if c.get("control_type") in ("ListItem", "DataItem")
+                            and str(c.get("name") or "").strip().lower()
+                            in (src_p.name.lower(), src_p.stem.lower())
+                        ),
+                        None,
+                    )
+                    if f_item is not None:
+                        self.backend.bring_to_foreground(fdlg.handle)
+                        self.backend.click_screen(int(f_item["center_x"]), int(f_item["center_y"]))
+                        steps_lib.append(f"selected_file:{f_item.get('name')}")
+                        time.sleep(0.15)
+                        self.backend.click_control(fdlg.handle, ControlSpec(name="Import", control_type="Button"))
+                        steps_lib.append("clicked:Import")
+                        time.sleep(0.45)
+                        # Confirm overwrite/completion popups above Import Library
+                        for _ in range(4):
+                            sub_d = self.backend.get_active_dialog(main.handle, main.pid)
+                            if sub_d is None or sub_d.handle == fdlg.handle:
+                                break
+                            for pbn in ("Yes", "OK"):
+                                try:
+                                    self.backend.click_control(sub_d.handle, ControlSpec(name=pbn, control_type="Button"))
+                                    steps_lib.append(f"confirmed:{sub_d.title}:{pbn}")
+                                    break
+                                except Exception:
+                                    continue
+                            time.sleep(0.20)
+            finally:
+                cur_d = self.backend.get_active_dialog(main.handle, main.pid)
+                if cur_d is not None and cur_d.handle == fdlg.handle:
+                    self.backend.close_window(fdlg.handle)
+                    time.sleep(0.25)
+                dismissed = self._dismiss_dialogs(main, max_rounds=4)
+
+            ok_imp = (fdlg.class_name == "#32770") or ("clicked:Import" in steps_lib)
+            # Raw .wav / .bmp / .olb9 fallback: EA9's 'Import Library' (40370) imports packaged libraries,
+            # while raw User Sound / User Graphic / User Object assets live in EA9's User <Type> directory (or VirtualStore)!
+            raw_dir_map = {
+                "sound": ("User Sound", {".wav"}),
+                "graphic": ("User Graphic", {".bmp", ".png", ".jpg", ".jpeg"}),
+                "object": ("User Object", {".olb9"}),
+            }
+            if not ok_imp and act == "import" and ltype in raw_dir_map and src_p.suffix.lower() in raw_dir_map[ltype][1]:
+                import shutil
+                sub_folder, _exts = raw_dir_map[ltype]
+                inst = discover_cmore_installation(self.config)
+                cand_dirs: list[Path] = []
+                if inst.install_dir:
+                    cand_dirs.append(Path(inst.install_dir) / sub_folder)
+                if inst.virtualstore_dir:
+                    cand_dirs.append(Path(inst.virtualstore_dir) / sub_folder)
+                for cdir in cand_dirs:
+                    try:
+                        cdir.mkdir(parents=True, exist_ok=True)
+                        dst_f = cdir / src_p.name
+                        shutil.copy2(src_p, dst_f)
+                        steps_lib.append(f"copied_user_asset:{dst_f}")
+                        # Refresh Parts List pane in running EA-PGM.exe
+                        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS[lib_cmds[ltype]])
+                        time.sleep(0.30)
+                        ok_imp = True
+                        break
+                    except PermissionError:
+                        continue
+            out_lib: dict[str, Any] = {
+                "ok": ok_imp,
+                "library_type": ltype,
+                "action": act,
+                "file_path": str(src_p),
+                "steps": steps_lib,
+                "dismissed_dialogs": dismissed,
+            }
+            if not ok_imp:
+                out_lib["error"] = f"File {src_p.name!r} did not appear in EA9 Import Library File List for {ltype!r}."
+            return out_lib
 
         # Switch docked Parts List (aid=5008 -> SysListView32 aid=104) to requested library
         self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS[lib_cmds[ltype]])
         time.sleep(0.35)
         dlg = self.backend.get_active_dialog(main.handle, main.pid)
         if dlg is not None and ltype == "screen":
-            items_s = [
-                str(c.get("name") or "")
-                for c in self.backend.inspect_controls(dlg.handle, max_depth=4, max_controls=100)
-                if c.get("control_type") in ("ListItem", "DataItem") and c.get("name")
-            ]
+            # In Screen Library (#32770), cid=116 is Project Screen List, cid=1714 is Category ('All'), and cid=1715 is the actual Screen Library template list!
+            items_s: list[str] = []
+            if hasattr(self.backend, "_enum_hwnd_controls") and hasattr(self.backend, "read_win32_listview_table"):
+                lv_1715 = next(
+                    (c for c in self.backend._enum_hwnd_controls(dlg.handle, visible_only=True) if c.ctrl_id == 1715),  # type: ignore[attr-defined]
+                    None,
+                )
+                if lv_1715 is not None:
+                    rows_1715 = self.backend.read_win32_listview_table(lv_1715.hwnd, main.pid, ncols=3)  # type: ignore[attr-defined]
+                    items_s = [r[0].strip() for r in rows_1715 if r and r[0].strip()]
             self.backend.close_window(dlg.handle)
             time.sleep(0.20)
             return {"ok": True, "library_type": ltype, "count": len(items_s), "items": items_s}
@@ -4662,8 +5073,27 @@ class CmoreController:
         if main is None:
             return {"ok": True, "already_closed": True, "simulator_stopped": stopped_sim}
 
-        self._dismiss_dialogs(main, max_rounds=3)
-        if save_changes:
+        # Cancel/close any pre-existing modal dialogs (e.g. 'Communication Config') — NEVER click 'OK' on unrelated dialogs!
+        handled: list[str] = []
+        for _ in range(4):
+            pre_dlg = self.backend.get_active_dialog(main.handle, main.pid)
+            if pre_dlg is None:
+                break
+            closed_pre = False
+            for cbtn in ("Cancel", "Close", "No"):
+                try:
+                    self.backend.click_control(pre_dlg.handle, ControlSpec(name=cbtn, control_type="Button"))
+                    handled.append(f"pre_close:{pre_dlg.title}:{cbtn}")
+                    closed_pre = True
+                    break
+                except Exception:
+                    continue
+            if not closed_pre:
+                self.backend.close_window(pre_dlg.handle)
+                handled.append(f"pre_close:{pre_dlg.title}:WM_CLOSE")
+            time.sleep(0.25)
+
+        if save_changes and parse_cmore_window_title(main.title).get("project_name") is not None:
             self.save_project()
             main = self.backend.find_cmore_window()
             if main is None:
@@ -4671,7 +5101,6 @@ class CmoreController:
 
         cmd_key = "file.exit" if exit_app else "file.close_project"
         self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS[cmd_key])
-        handled: list[str] = []
         deadline = time.time() + 4.0
         while time.time() < deadline:
             time.sleep(0.20)
@@ -4683,17 +5112,28 @@ class CmoreController:
                 if not exit_app and parse_cmore_window_title(cur_main.title).get("project_name") is None:
                     break
                 continue
-            choice = "Yes" if save_changes else "No"
-            try:
-                self.backend.click_control(dlg.handle, ControlSpec(name=choice, control_type="Button"))
-                handled.append(f"{dlg.title}:{choice}")
-            except Exception:
+            msg_txt = (self.backend.read_dialog_message_text(dlg.handle) or dlg.title or "").lower()
+            if "save" in msg_txt:
+                choice = "Yes" if save_changes else "No"
                 try:
-                    self.backend.click_control(dlg.handle, ControlSpec(name="OK", control_type="Button"))
-                    handled.append(f"{dlg.title}:OK")
+                    self.backend.click_control(dlg.handle, ControlSpec(name=choice, control_type="Button"))
+                    handled.append(f"{dlg.title}:{choice}")
+                    continue
                 except Exception:
-                    self.backend.close_window(dlg.handle)
-                    handled.append(f"{dlg.title}:WM_CLOSE")
+                    pass
+            # Non-save modal dialog (e.g. 'Start a Project' or 'Communication Config'): Cancel / WM_CLOSE
+            cancelled = False
+            for cbtn in ("Cancel", "Close", "No"):
+                try:
+                    self.backend.click_control(dlg.handle, ControlSpec(name=cbtn, control_type="Button"))
+                    handled.append(f"{dlg.title}:{cbtn}")
+                    cancelled = True
+                    break
+                except Exception:
+                    continue
+            if not cancelled:
+                self.backend.close_window(dlg.handle)
+                handled.append(f"{dlg.title}:WM_CLOSE")
 
         final_state = self.get_state()
         self.safety.record_audit(
