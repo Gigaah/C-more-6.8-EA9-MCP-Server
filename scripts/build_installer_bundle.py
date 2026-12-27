@@ -1,10 +1,10 @@
-"""Build self-contained Windows 11 V2.3 single-file installer and revision/SHA-256 history into dist/.
+"""Build self-contained Windows 11 V2.4 single-file installer and revision/SHA-256 history into dist/.
 
 Matches Do-more Designer MCP V4.3 & C-more 2.78 SP2 MCP V5.1 packaging conventions:
-  1. dist/C-more-6.8-EA9-MCP-InstallerV2.3.cmd
+  1. dist/C-more-6.8-EA9-MCP-InstallerV2.4.cmd
      Single-file self-extracting Windows 11 installer (pure ASCII + CRLF,
      SHA-256 verified embedded payload, launches scripts/SmartInstaller.ps1 directly).
-  2. dist/C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt
+  2. dist/C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt
      Complete revision notes history and SHA-256 hashes (pure ASCII + CRLF).
 """
 
@@ -19,8 +19,8 @@ import textwrap
 import zipfile
 from pathlib import Path
 
-RELEASE_VERSION = "V2.3"
-PACKAGE_VERSION = "2.3.0"
+RELEASE_VERSION = "V2.4"
+PACKAGE_VERSION = "2.4.0"
 PAYLOAD_BEGIN = ":::CMORE_EA9_PAYLOAD_ZIP_BEGIN:::"
 PAYLOAD_END = ":::CMORE_EA9_PAYLOAD_ZIP_END:::"
 
@@ -38,6 +38,8 @@ LEGACY_DIST_FILENAMES: set[str] = {
     "C-more-6.8-EA9-MCP-InstallerV2.1-Revision-Notes--And-SHA256-Hashes.txt",
     "C-more-6.8-EA9-MCP-InstallerV2.2.cmd",
     "C-more-6.8-EA9-MCP-InstallerV2.2-Revision-Notes--And-SHA256-Hashes.txt",
+    "C-more-6.8-EA9-MCP-InstallerV2.3.cmd",
+    "C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt",
 }
 
 # Files that MUST have Windows CRLF (\r\n) line endings inside the bundle
@@ -239,7 +241,7 @@ def format_revision_notes_and_hashes(
         f"INSTALLER {RELEASE_VERSION} -- REVISION NOTES HISTORY & SHA-256 HASHES",
         "================================================================================",
         "Release Date      : 2026-12-27",
-        f"Current Version   : {RELEASE_VERSION} (Package v{PACKAGE_VERSION} -- 85 Tools, 4 Resources, 3 Prompts)",
+        f"Current Version   : {RELEASE_VERSION} (Package v{PACKAGE_VERSION} -- 91 Tools, 4 Resources, 3 Prompts)",
         f"Installer File    : {SINGLE_FILE_FILENAME}",
         "Privilege Model   : Standard User (Medium Integrity / Zero UAC Elevation Required)",
         "Target Platform   : Windows 11 (64-bit) + AutomationDirect C-more Ver 6.8 (EA9)",
@@ -267,13 +269,71 @@ def format_revision_notes_and_hashes(
         "================================================================================",
         "",
         "--------------------------------------------------------------------------------",
-        "VERSION 2.3 (2026-12-27) -- 100% Zero-Touch 85/85 Live Verification Hardening",
+        "VERSION 2.4 (2026-12-27) -- 6 New Zero-Touch Tools (91 Total) & L5K/L5X Bridge",
         "--------------------------------------------------------------------------------",
         "File Names & SHA-256 Hashes:",
         f"  * {SINGLE_FILE_FILENAME} ({cmd_size_bytes:,} bytes)",
         f"      SHA-256          : {cmd_sha256}",
         f"      Embedded Payload : {payload_sha256}",
         f"  * {REVISION_NOTES_FILENAME}",
+        "  * Standalone .zip    : Not generated (single-file .cmd only)",
+        "",
+        "New Tools, Enhancements & Zero-Touch Hardening in V2.4 (91 Tools Verified Live):",
+        "  1. 6 New Zero-Touch Tools (85 -> 91 Tools):",
+        "     - cmore_inspect_object_properties: Non-mutating readback of any existing",
+        "       HMI object's dialog (40179) across General/Pen/Screen/Move/Rotation/",
+        "       Option/Password tabs (bound PLC tag dict, action mode, target/popup",
+        "       screen, selectable_screens, trend_pens, captions, spinners, checkboxes,",
+        "       radios, password_groups, and 1px geometry) with clean Cancel dismissal.",
+        "     - cmore_manage_tags: Live Tag Name Database (40396) CRUD (list, add, edit,",
+        "       rename -- auto-propagating renames across all bound HMI objects! --",
+        "       delete, and delete_unused) with <2s Win32 child-HWND button dispatch.",
+        "     - cmore_inspect_cross_reference_and_flow: Per-tag cross-reference map",
+        "       (TagName -> [{source, screen_number, object_name, object_type, property}]",
+        "       across screen objects + Event Manager XLS) and directed screen",
+        "       navigation graph with BFS reachable_screens & orphan_screens detection.",
+        "     - cmore_save_protected_project: Automates File -> Save Project As",
+        "       Protected Copy... (40292) warning confirmation + Save Copy As +",
+        "       Confirm Save As overwrite handling with automatic safety backup.",
+        "     - cmore_configure_custom_keypad: Automates Database -> Define Keypad",
+        "       (40403) to list, select, inspect, or customize EA9's 12 virtual keypads",
+        "       (#11000..#11005 EA9 System Default & #11400..#11405 Classic Default)",
+        "       and return cleanly to standard HMI screen navigation mode.",
+        "     - cmore_convert_l5k_tags: Offline Rockwell Studio 5000 / RSLogix 5000",
+        "       (.L5K, .L5X XML, Tag CSV) & Micro800 CCW CSV converter bridge for",
+        "       Protocols 409 (Control/CompactLogix), 415 (Micro800 Ethernet), and",
+        "       413 (Micro800 Serial), expanding custom DATATYPE UDTs, StringFamily",
+        "       strings, TIMER/COUNTER/CONTROL/PID, 1D arrays, ALIAS, and Program tags.",
+        "  2. Extended Widget Dialogs, Dual-Ethernet Port 2 & Simulator Keypad/Alarm:",
+        "     - Extended cmore_place_objects_batch & cmore_modify_screen_object (+36",
+        "       HmiObjectPlacementInput fields) for Analog Meter (scale + Alarm Band),",
+        "       Bar/Circle Meter (bar_color), Slider, Numeric Entry (entry_min/max,",
+        "       prefix, suffix/units, header_label), Radio Button, Step Switch,",
+        "       Tri-State Switch, Thumbwheel (digits, rollover), Screen Selector",
+        "       (screens, select_all_screens, selector_type), Key Button, Multi-State",
+        "       Bitmap, Animation Bitmap (x_tag/y_tag/rotation_tag), Frame, and Set",
+        "       Language (language_slot).",
+        "     - Added Dual-Ethernet Port 2 (EA-ECOM) IP/Subnet/DHCP automation to",
+        "       cmore_configure_panel_network (ethernet_port=2, port2_use_dhcp,",
+        "       port2_ip_address, port2_subnet_mask) for EA9-T10WCL/T12CL/T15CL.",
+        "     - Added action='enter_password' (relative touch keypad PIN entry on",
+        "       EA-Run.exe 'Enter Security Code') & action='ack_alarm' to",
+        "       cmore_simulator_control.",
+        "  3. HiDPI & WinForms Zero-Touch Dialog Fixes:",
+        "     - Fixed digits-only uiNumericTextBox_Static PIN entry ({HOME}+{END}<pin>",
+        "       {TAB}) in cmore_configure_passwords so trailing PIN digits are preserved.",
+        "     - Replaced click+{SPACE} on HWND-backed TextBoxes with pure WM_SETTEXT +",
+        "       EN_CHANGE (0x0300) and replaced Screen Selector button_DeleteAll with",
+        "       crash-safe one-by-one button_Delete pruning.",
+        "",
+        "--------------------------------------------------------------------------------",
+        "VERSION 2.3 (2026-12-27) -- 100% Zero-Touch 85/85 Live Verification Hardening",
+        "--------------------------------------------------------------------------------",
+        "File Names & SHA-256 Hashes:",
+        "  * C-more-6.8-EA9-MCP-InstallerV2.3.cmd (293,118 bytes)",
+        "      SHA-256          : cfb6ee3d71f056e25826bcf2c5a23d6df407c0c06a7b0e6c9d55f0347bec8b5a",
+        "      Embedded Payload : 82c0246d5aed81306e87c8838b32f577ddca76d7b3e51a622a60eecbc4a6a309",
+        "  * C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt",
         "  * Standalone .zip    : Not generated (single-file .cmd only)",
         "",
         "Zero-Touch Fixes & Hardening in V2.3 (85/85 Tools Verified Live on EA9 v6.81):",
@@ -558,7 +618,7 @@ def build_all(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Build Windows 11 single-file V2.3 installer and revision/SHA-256 history for C-more Ver 6.8 (EA9) MCP."
+        description="Build Windows 11 single-file V2.4 installer and revision/SHA-256 history for C-more Ver 6.8 (EA9) MCP."
     )
     parser.add_argument(
         "--repo-root",

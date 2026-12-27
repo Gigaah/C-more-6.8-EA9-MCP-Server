@@ -348,7 +348,7 @@ function New-WindowsShortcut {
 # ===========================================================================
 
 Clear-Host
-Write-Banner "C-more Programming Software Ver 6.8 (EA9) MCP Server - Installer V2.3"
+Write-Banner "C-more Programming Software Ver 6.8 (EA9) MCP Server - Installer V2.4"
 
 Write-Host ""
 Write-Host "  Welcome! This installer sets up everything needed for your AI" -ForegroundColor White
@@ -664,7 +664,7 @@ if ($cmore.Found -and $cmore.ExePath) { $verifyArgs += @("--ea-pgm-exe", $cmore.
 if ($TargetPanelIp -ne "") { $verifyArgs += @("--panel-ip", $TargetPanelIp) }
 if ($TargetPlcIp -ne "")   { $verifyArgs += @("--plc-ip", $TargetPlcIp) }
 
-Write-Info "Running live MCP stdio handshake (85 tools / 4 resources / 3 prompts) & system verification..."
+Write-Info "Running live MCP stdio handshake (91 tools / 4 resources / 3 prompts) & system verification..."
 & $VenvPython @verifyArgs
 $VerifyExit = $LASTEXITCODE
 

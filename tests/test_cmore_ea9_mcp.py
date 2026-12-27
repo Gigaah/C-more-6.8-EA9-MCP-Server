@@ -19,6 +19,7 @@ from cmore_ea9_programmer_mcp.cmore_csv import (
     validate_tags,
 )
 from cmore_ea9_programmer_mcp.cmore_xls_recipe import (
+    convert_l5k_tags_to_cmore,
     convert_plc_tags_to_cmore,
     generate_address_book_xls,
     generate_event_xls,
@@ -241,7 +242,7 @@ async def test_mcp_server_registration() -> None:
     prompts = await server.list_prompts()
     tool_names = {t.name for t in tools}
 
-    assert len(tools) == 85
+    assert len(tools) == 91
     assert "cmore_discover_environment" in tool_names
     assert "cmore_convert_domore_tags" in tool_names
     assert "cmore_convert_plc_tags" in tool_names
@@ -282,6 +283,17 @@ async def test_mcp_server_registration() -> None:
         "cmore_close_project",
     ):
         assert v22_tool in tool_names
+
+    # V2.4 6 new Section 4 tools
+    for v24_tool in (
+        "cmore_inspect_object_properties",
+        "cmore_manage_tags",
+        "cmore_inspect_cross_reference_and_flow",
+        "cmore_save_protected_project",
+        "cmore_configure_custom_keypad",
+        "cmore_convert_l5k_tags",
+    ):
+        assert v24_tool in tool_names
 
     # Verify Neon 3.4 fix: dict-array tools expose rich typed $defs/properties in JSON Schema
     by_name = {t.name: t for t in tools}
@@ -878,7 +890,7 @@ def test_v23_zero_touch_regressions(tmp_path: Path) -> None:
     import cmore_ea9_programmer_mcp as pkg
     from cmore_ea9_programmer_mcp.server import HmiObjectPlacementInput
 
-    assert pkg.__version__ == "2.3.0"
+    assert pkg.__version__ == "2.4.0"
 
     # 1. Event XLS action aliases ('Beep', 'PopupMessage', 'Backlight Off')
     evt_v23 = tmp_path / "evt_v23.xls"
@@ -924,4 +936,191 @@ def test_v23_zero_touch_regressions(tmp_path: Path) -> None:
         ctrl.manage_plc_devices("rename", device_name="DEV001", new_name="TOO_LONG_9")
     with pytest.raises(ValueError, match="<= 8 characters"):
         ctrl.manage_plc_devices("add", device_name="DEV_9CHAR")
+
+
+def test_v24_section4_tools_and_l5k_bridge(tmp_path: Path) -> None:
+    from cmore_ea9_programmer_mcp.server import HmiObjectPlacementInput
+
+    # 1. Allen-Bradley Studio 5000 .L5K bridge (UDT + custom StringFamily + TIMER + Array + ALIAS + Program tags)
+    l5k_sample = """
+    CONTROLLER DemoLogix (ProcessorType := "1769-L33ER")
+        DATATYPE STR_24 (FamilyType := StringFamily)
+            DINT LEN;
+            SINT DATA[24];
+        END_DATATYPE
+        DATATYPE UDT_Motor
+            BIT Running ZZZZZZZZZZ0 : 0;
+            REAL Speed_RPM;
+        END_DATATYPE
+        TAG
+            Line_Motor : UDT_Motor;
+            Lot_Code : STR_24;
+            Zone_Temps : REAL[3];
+            Base_EStop : BOOL := 1;
+            EStop_Alias OF Base_EStop;
+            Start_IO_Alias OF Local:1:I.Data.0;
+        END_TAG
+        PROGRAM MainProgram
+            TAG
+                Bake_Timer : TIMER;
+            END_TAG
+        END_PROGRAM
+    END_CONTROLLER
+    """
+    l5k_csv_out = tmp_path / "ab_l5k_tags.csv"
+    res_l5k = convert_l5k_tags_to_cmore(
+        l5k_sample,
+        device_name="AB_CLX",
+        protocol_id=409,
+        output_csv_path=l5k_csv_out,
+    )
+    assert res_l5k["ok"] is True
+    assert res_l5k["source_format"] == "l5k"
+    assert res_l5k["udt_count"] == 1
+    assert res_l5k["custom_string_types"] == {"STR_24": 24}
+    assert l5k_csv_out.is_file()
+    by_addr = {t["address"]: t for t in res_l5k["tags"]}
+    assert by_addr["Line_Motor.Running"]["data_type"] == "Discrete"
+    assert by_addr["Line_Motor.Speed_RPM"]["data_type"] == "Floating_PT_32"
+    assert by_addr["Lot_Code"]["data_type"] == "ASCII_String"
+    assert by_addr["Lot_Code"]["data_count"] == 24
+    assert by_addr["Zone_Temps[2]"]["data_type"] == "Floating_PT_32"
+    assert by_addr["EStop_Alias"]["data_type"] == "Discrete"
+    assert by_addr["Start_IO_Alias"]["data_type"] == "Discrete"
+    assert by_addr["Program:MainProgram.Bake_Timer.ACC"]["data_type"] == "Signed_int_32"
+    assert by_addr["Program:MainProgram.Bake_Timer.DN"]["data_type"] == "Discrete"
+
+    # 2. Studio 5000 .L5X XML format
+    l5x_sample = """<?xml version="1.0" encoding="UTF-8"?>
+    <RSLogix5000Content SchemaRevision="1.0">
+      <Controller Name="CompactCell">
+        <DataTypes>
+          <DataType Name="STR_16" Family="StringFamily" Class="User">
+            <Members>
+              <Member Name="LEN" DataType="DINT" Dimension="0" Hidden="false"/>
+              <Member Name="DATA" DataType="SINT" Dimension="16" Hidden="false"/>
+            </Members>
+          </DataType>
+        </DataTypes>
+        <Tags>
+          <Tag Name="Recipe_ID" TagType="Base" DataType="STR_16"/>
+          <Tag Name="Press_Force" TagType="Base" DataType="REAL"/>
+        </Tags>
+        <Programs>
+          <Program Name="CellProg">
+            <Tags>
+              <Tag Name="Part_Counter" TagType="Base" DataType="COUNTER"/>
+            </Tags>
+          </Program>
+        </Programs>
+      </Controller>
+    </RSLogix5000Content>
+    """
+    res_l5x = convert_l5k_tags_to_cmore(l5x_sample, device_name="AB_L5X", protocol_id=409)
+    assert res_l5x["ok"] is True
+    assert res_l5x["source_format"] == "l5x"
+    l5x_addrs = {t["address"]: t for t in res_l5x["tags"]}
+    assert l5x_addrs["Recipe_ID"]["data_count"] == 16
+    assert l5x_addrs["Press_Force"]["data_type"] == "Floating_PT_32"
+    assert l5x_addrs["Program:CellProg.Part_Counter.ACC"]["data_type"] == "Signed_int_32"
+
+    # 3. RSLogix 5000 Tag CSV & Micro800 CCW CSV (Protocol 415)
+    rslogix_csv = (
+        "remark,CSV-Import-Export\n"
+        "0.3\n"
+        "TYPE,SCOPE,NAME,DESCRIPTION,DATATYPE,SPECIFIER,ATTRIBUTES\n"
+        "TAG,,Tank_Level,Main Tank,REAL,,\n"
+        "TAG,FillProg,Valve_Open,Inlet Valve,BOOL,,\n"
+    )
+    res_rcsv = convert_l5k_tags_to_cmore(rslogix_csv, protocol_id=409, device_name="AB_CSV")
+    assert res_rcsv["ok"] is True and res_rcsv["converted_count"] == 2
+    assert {t["address"] for t in res_rcsv["tags"]} == {"Tank_Level", "Program:FillProg.Valve_Open"}
+
+    m800_csv = "Variable Name,Data Type,Dimension\nPump_Enable,BOOL,\nHeater_KW,REAL[0..1],\n"
+    res_m800 = convert_l5k_tags_to_cmore(m800_csv, protocol_id=415, device_name="M850")
+    assert res_m800["ok"] is True and res_m800["source_format"] == "micro800_csv"
+    assert {t["address"] for t in res_m800["tags"]} == {"Pump_Enable", "Heater_KW[0]", "Heater_KW[1]"}
+
+    # 4. Extended V2.4 HmiObjectPlacementInput JSON Schema properties
+    props = HmiObjectPlacementInput.model_json_schema()["properties"]
+    for v24_prop in (
+        "bar_color",
+        "entry_min",
+        "entry_max",
+        "prefix",
+        "suffix",
+        "header_label",
+        "screens",
+        "select_all_screens",
+        "selector_type",
+        "key_text",
+        "x_tag",
+        "y_tag",
+        "rotation_tag",
+        "rollover",
+        "high_alarm",
+        "low_alarm",
+        "alarm_low_color",
+        "alarm_high_color",
+        "top_left_color",
+        "bottom_right_color",
+    ):
+        assert v24_prop in props
+
+    # 5. Exercise all new V2.4 CmoreController methods & enhancements against MockUIABackend
+    cfg = ServerConfig(backup_root=str(tmp_path / "b"), audit_log_path=str(tmp_path / "a.jsonl"))
+    backend = MockUIABackend()
+    ctrl = CmoreController(cfg, SafetyManager(cfg), backend=backend)
+
+    # 5a. inspect_object_properties
+    obj_p = ctrl.inspect_object_properties("PushButton1")
+    assert obj_p["ok"] is True
+    assert obj_p["object_name"] == "PushButton1"
+    assert obj_p["properties"]["primary_tag"] == "C0"
+    assert obj_p["geometry"]["width"] == 120
+
+    # 5b. manage_tags CRUD (list, add, rename, delete, delete_unused)
+    t_list = ctrl.manage_tags("list")
+    assert t_list["ok"] is True and t_list["count"] == 2
+    t_add = ctrl.manage_tags("add", tag_name="NEW_SPEED", data_type="REAL")
+    assert t_add["ok"] is True and t_add["tag"]["data_type"] == "Floating_PT_32"
+    t_ren = ctrl.manage_tags("rename", tag_name="NEW_SPEED", new_name="LINE_SPEED_RPM")
+    assert t_ren["ok"] is True and t_ren["tag"]["tag_name"] == "LINE_SPEED_RPM"
+    t_del = ctrl.manage_tags("delete", tag_name="LINE_SPEED_RPM")
+    assert t_del["ok"] is True
+    t_unused = ctrl.manage_tags("delete_unused")
+    assert t_unused["ok"] is True and "OLD_SPARE" in t_unused["deleted"]
+
+    # 5c. inspect_cross_reference_and_flow
+    xref = ctrl.inspect_cross_reference_and_flow()
+    assert xref["ok"] is True
+    assert "C0" in xref["tag_cross_reference"]
+    assert "navigation_graph" in xref and "orphan_screens" in xref["navigation_graph"]
+
+    # 5d. save_protected_project (40292)
+    prot_out = tmp_path / "oem_protected.eap9"
+    prot_res = ctrl.save_protected_project(str(prot_out))
+    assert prot_res["ok"] is True
+    assert prot_out.is_file()
+
+    # 5e. configure_custom_keypad (40403)
+    kp_res = ctrl.configure_custom_keypad("list")
+    assert kp_res["ok"] is True and kp_res["keypad_count"] == 12
+
+    # 5f. Dual-Ethernet Port 2 (EA-ECOM) in configure_panel_network
+    net_res = ctrl.configure_panel_network(
+        ethernet_port=2,
+        use_dhcp=False,
+        ip_address="192.168.20.55",
+        subnet_mask="255.255.255.0",
+    )
+    assert net_res["ok"] is True
+    assert "port2_ip_address:192.168.20.55" in net_res["applied"]
+
+    # 5g. Simulator enter_password & ack_alarm
+    sim_pw = ctrl.simulator_control("enter_password", pin="1234")
+    assert sim_pw["ok"] is True and sim_pw["unlocked"] is True
+    sim_ack = ctrl.simulator_control("ack_alarm")
+    assert sim_ack["ok"] is True
+
 

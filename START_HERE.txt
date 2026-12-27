@@ -3,7 +3,7 @@
 ========================================================================
 
 HOW TO INSTALL:
-  * Single-file installer: Double-click C-more-6.8-EA9-MCP-InstallerV2.3.cmd
+  * Single-file installer: Double-click C-more-6.8-EA9-MCP-InstallerV2.4.cmd
   * Or from extracted folder: Double-click INSTALL.bat
 
 WHAT THE INSTALLER DOES:
@@ -22,7 +22,7 @@ WHAT THE INSTALLER DOES:
     under 'cmore-ea9-programmer' (automatic timestamped backups and UTF-8
     JSON without BOM) so it coexists cleanly alongside 'cmore-programmer'
     (EA7) and 'domore-designer-brx'.
-  * Runs a live MCP stdio handshake self-test verifying all 85 tools,
+  * Runs a live MCP stdio handshake self-test verifying all 91 tools,
     4 resources, and 3 prompts, and prints your final readiness scorecard.
 
 Full documentation: see README.md

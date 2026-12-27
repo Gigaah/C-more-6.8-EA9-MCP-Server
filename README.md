@@ -1,6 +1,6 @@
 # C-more 6.8 EA9 MCP Server
 
-Production Windows 11 **Model Context Protocol (MCP)** server (`v2.3.0` — **85 tools, 4 resources, 3 prompts**) for automating **AutomationDirect C-more Programming Software Ver 6.8** (`C-more_EA9_V6\EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe` Project Simulator) across **C-more EA9 Series Touch Panels & Headless HDMI HMIs** (`EA9-T6CL-R`, `EA9-T6CL`, `EA9-T7CL-R`, `EA9-T7CL`, `EA9-T8CL`, `EA9-T10CL`, `EA9-T10WCL`, `EA9-T12CL`, `EA9-T15CL-R`, `EA9-T15CL`, `EA9-RHMI`) in **Google Antigravity**, Claude Desktop, and Cursor.
+Production Windows 11 **Model Context Protocol (MCP)** server (`v2.4.0` — **91 tools, 4 resources, 3 prompts**) for automating **AutomationDirect C-more Programming Software Ver 6.8** (`C-more_EA9_V6\EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe` Project Simulator) across **C-more EA9 Series Touch Panels & Headless HDMI HMIs** (`EA9-T6CL-R`, `EA9-T6CL`, `EA9-T7CL-R`, `EA9-T7CL`, `EA9-T8CL`, `EA9-T10CL`, `EA9-T10WCL`, `EA9-T12CL`, `EA9-T15CL-R`, `EA9-T15CL`, `EA9-RHMI`) in **Google Antigravity**, Claude Desktop, and Cursor.
 
 Built on top of the battle-tested **C-more v2.78 (EA7) V5.1 MCP Server** and every live lesson learned across 6 dense-screen HMI test passes — upgraded for C-more 6.8's `.eap9` projects, direct Win32 object creation commands (`50001..50255`), `.NET WinForms` (`ManagedPPG_EA*.dll`) property dialogs, and docked `DataGridView` `Property List`.
 
@@ -8,16 +8,16 @@ Coexists cleanly alongside **`cmore-programmer`** (EA7 v2.78) and **`domore-desi
 
 ---
 
-## One-Click Windows 11 Installation (`V2.3`)
+## One-Click Windows 11 Installation (`V2.4`)
 
 Double-click the single-file self-extracting installer in [`dist/`](dist/) (runs as a standard Windows user — **zero UAC elevation required**):
 
-- **Installer:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.3.cmd`](dist/C-more-6.8-EA9-MCP-InstallerV2.3.cmd)
-- **Revision & Checksum History:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt)
+- **Installer:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.4.cmd`](dist/C-more-6.8-EA9-MCP-InstallerV2.4.cmd)
+- **Revision & Checksum History:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt)
 
 Verify integrity in Windows PowerShell:
 ```powershell
-Get-FileHash .\dist\C-more-6.8-EA9-MCP-InstallerV2.3.cmd -Algorithm SHA256
+Get-FileHash .\dist\C-more-6.8-EA9-MCP-InstallerV2.4.cmd -Algorithm SHA256
 ```
 
 The 6-stage `SmartInstaller.ps1` wizard automatically:
@@ -26,34 +26,35 @@ The 6-stage `SmartInstaller.ps1` wizard automatically:
 3. Acquires missing Visual C++ Runtime and Python 3.12 prerequisites (with explicit permission).
 4. Builds an isolated `.venv` virtual environment (`mcp`, `pydantic`, `pillow`, `xlrd`, `xlwt`, `pywinauto`, `pywin32`, `comtypes`).
 5. Safely merges `cmore-ea9-programmer` into your **Antigravity** (`mcp_config.json`), Claude Desktop, or Cursor config (UTF-8 without BOM, timestamped backup, preserving sibling servers such as `cmore-programmer` and `domore-designer-brx`).
-6. Executes a live MCP stdio JSON-RPC handshake self-test (`cmore-ea9-mcp-verify`) across all **85 tools, 4 resources, and 3 prompts**.
+6. Executes a live MCP stdio JSON-RPC handshake self-test (`cmore-ea9-mcp-verify`) across all **91 tools, 4 resources, and 3 prompts**.
 
 ---
 
-## Core Capabilities (V2.3 — 85 Tools, 100% Zero-Touch Verified)
+## Core Capabilities (V2.4 — 91 Tools, 100% Zero-Touch Verified)
 
-### 1. Hybrid CSV + BIFF8 `.XLS` + UTF-16 Recipe Engines & Expanded PLC Tag Bridges
-- **Verified 9-Column C-more EA9 v6.8 Tag CSV Engine** (`cmore_generate_tag_csv`, `cmore_parse_tag_csv`, `cmore_validate_tags`, `cmore_import_tag_database`, `cmore_export_tag_database`):
-  `"ProtocolID","DeviceName","TagName","DataType","DataCount","Retentive","Address","ArrayStart","ArrayEnd"`
+### 1. Hybrid CSV + BIFF8 `.XLS` + UTF-16 Recipe Engines, Live Tag CRUD & Expanded PLC Tag Bridges
+- **Verified 9-Column C-more EA9 v6.8 Tag CSV Engine & Live Tag DB CRUD** (`cmore_generate_tag_csv`, `cmore_parse_tag_csv`, `cmore_validate_tags`, `cmore_import_tag_database`, `cmore_export_tag_database`, `cmore_manage_tags`):
+  `"ProtocolID","DeviceName","TagName","DataType","DataCount","Retentive","Address","ArrayStart","ArrayEnd"` — plus direct in-place `list`/`add`/`edit`/`rename` (auto-propagating tag renames across all bound HMI widgets!)/`delete`/`delete_unused` in `Tag Name Database` (`40396`).
 - **Native BIFF8 `.XLS` Database Engines & Live Import/Export**:
   - **Event Manager Database** (`cmore_generate_event_xls`, `cmore_parse_event_xls`, `cmore_import_event_manager`, `cmore_export_event_manager`) supporting both `Simple(Alarm)` (31 columns) and full `All` multi-action events (26 columns across all 11 EA9 action types).
   - **Message Database** (`cmore_generate_message_xls`, `cmore_parse_message_xls`, `cmore_import_message_database`, `cmore_export_message_database` across Languages 1..9).
   - **Multi-Language & Address Book `.XLS`** (`cmore_export_language_edit`, `cmore_update_language_xls`, `cmore_import_language_edit`, `cmore_generate_address_book_xls`, `cmore_import_address_book`, `cmore_export_address_book`).
 - **Unicode UTF-16LE Recipe Sheet Engine** (`cmore_generate_recipe_csv`, `cmore_parse_recipe_csv`, `cmore_import_recipe_sheet`, `cmore_export_recipe_sheet`).
 - **Expanded PLC-to-HMI Tag Bridges**:
+  - **Allen-Bradley / Rockwell Studio 5000 & Micro800 -> C-more EA9** (`cmore_convert_l5k_tags`): Converts `.L5K`, `.L5X` XML, RSLogix 5000 Tag CSV, and CCW Micro800 CSV exports into EA9 Tag CSVs for Protocols `409` (Control/CompactLogix EtherNet/IP), `415` (Micro800 EtherNet/IP), and `413` (Micro800 Serial), expanding custom `DATATYPE` UDTs, custom `StringFamily` strings, `TIMER`/`COUNTER`/`CONTROL`/`PID`, 1D arrays, `ALIAS` targets, and `Program:<Prog>.<Tag>` tags.
   - **Do-more Designer -> C-more EA9** (`cmore_convert_domore_tags`): Supports both built-in memory (`2510`) and **Do-more Symbolic Addressing (`2511`/`2501`)** for Heap/Struct nicknames (`OvenPID.SP`, `CycleTimer.ACC`, `CycleTimer.Done`).
   - **CLICK / Productivity Series / Modbus -> C-more EA9** (`cmore_convert_plc_tags`).
-- **Atomic Project, Panel Manager & Panel Network Setup**: `cmore_create_project` (`40290`), `cmore_configure_panel_manager` (`40404`), and `cmore_configure_panel_network` (`40409`: Ethernet IP/DHCP, Web Server, FTP, Email SMTP, Remote Access).
+- **Atomic Project, Protected OEM Copy, Panel Manager & Dual-NIC Panel Network Setup**: `cmore_create_project` (`40290`), `cmore_save_protected_project` (`40292`), `cmore_configure_panel_manager` (`40404`), and `cmore_configure_panel_network` (`40409`: Ethernet Port 1 & Port 2 `EA-ECOM` IP/DHCP, Web Server, FTP, Email SMTP, Remote Access).
 
-### 2. Direct Win32 + `.NET WinForms` Multi-Tab Object Placement & Screen/Object CRUD
+### 2. Direct Win32 + `.NET WinForms` Multi-Tab Object Placement, Property Readback & Screen/Object CRUD
 - **Per-Monitor V2 DPI Awareness & Unoccluded Screenshots**: Computes monitor-to-window virtualization scale (`240 / 96 = 2.5x` on 4K 250% displays) plus cropped `PrintWindow(PW_RENDERFULLCONTENT)` PNG capture (`cmore_screenshot`) and batch screen image export (`cmore_export_screen_images`).
-- **Zero-Drag Direct Object Creation & Multi-Tab Complex Objects (`cmore_place_objects_batch`)**:
-  - Dispatches native Win32 creation `WM_COMMAND`s (`50001..50255`) and configures `.NET WinForms` (`ManagedPPG_EA*.dll`) dialogs across `General`, `Message`, `Pen`, `Display`, `Option`, and `Password` tabs — including `Multi-State Text Indicator` (`states`), `Line Trend Graph` (`pens` 1..16 + axis scale), `Call Recipe` (`recipe_sheet`), `Alarm List`, `Popup Window Frame`, `QR`, universal `visibility_tag`, and `password_groups`.
-  - **Sub-Second (`<1 s`) 1-Pixel Geometry & Existing-Object CRUD**: `cmore_list_screens`, `cmore_manage_screen` (`new`/`duplicate`/`delete`/`copy`/`paste`), `cmore_list_screen_objects` (reads docked `Property List` `aid=661` object dropdown), and `cmore_modify_screen_object` (select any existing object by name -> 1px resize/move, dialog edit, delete, duplicate, lock/unlock, hide/show, or z-order).
-- **Project Reuse & Diagnostics Readback**: `cmore_import_project_data` (`40297`), `cmore_get_project_diagnostics` (`Project Information` `40419`, `Tag Cross Reference` `40395`, `Runtime Memory` `40552`), and `cmore_inspect_data_logging`.
+- **Zero-Drag Direct Object Creation & Extended Multi-Tab Widgets (`cmore_place_objects_batch`)**:
+  - Dispatches native Win32 creation `WM_COMMAND`s (`50001..50255`) and configures `.NET WinForms` (`ManagedPPG_EA*.dll`) dialogs across `General`, `Message`, `Pen`, `Display`, `Move`, `Rotation`, `Option`, and `Password` tabs — including `Multi-State Text Indicator`, `Line Trend Graph` (`pens` 1..16 + axis scale + `log_data`), `Analog Meter` (`scale_min`/`scale_max` + `Alarm Band`), `Bar/Circle Meter`, `Slider`, `Numeric Entry` (`entry_min`/`entry_max`, `prefix`, `suffix`, `header_label`), `Radio Button`, `Step Switch`, `Tri-State Switch`, `Thumbwheel`, `Screen Selector`, `Key Button`, `Multi-State Bitmap`, `Animation Bitmap`, `Call Recipe`, `Alarm List`, `Popup Window Frame`, `QR`, `Set Language`, universal `visibility_tag`, and `password_groups`.
+  - **Sub-Second (`<1 s`) 1-Pixel Geometry, Deep Property Readback & Existing-Object CRUD**: `cmore_list_screens`, `cmore_manage_screen` (`new`/`duplicate`/`delete`/`copy`/`paste`), `cmore_list_screen_objects`, `cmore_inspect_object_properties` (non-mutating dialog readback of bound PLC tags, mode, target/popup screen, captions, spinners, and tabs), `cmore_modify_screen_object`, and `cmore_configure_custom_keypad` (`#11000..#11005` & `#11400..#11405` virtual keypads).
+- **Per-Tag Cross-Reference, Navigation Flow Graph, Project Reuse & Diagnostics**: `cmore_inspect_cross_reference_and_flow` (`TagName -> [{screen_number, object_name, object_type, property}]` + directed screen navigation graph & BFS `orphan_screens`), `cmore_import_project_data` (`40297`), `cmore_get_project_diagnostics`, and `cmore_inspect_data_logging`.
 
 ### 3. Interactive `EA-Run.exe` Simulator Control & Industrial Safety Interlocks
-- **Interactive Simulator Automation** (`cmore_launch_simulator` + `cmore_simulator_control`): Read and write simulated tag values (`get_tags`, `set_tag`), switch screens (`switch_screen`), tap logical `(x, y)` coordinates on the `EA9-Run` touch canvas (`tap`), and cleanly stop `EA-Run.exe` (`stop`).
+- **Interactive Simulator Automation** (`cmore_launch_simulator` + `cmore_simulator_control`): Read and write simulated tag values (`get_tags`, `set_tag`), switch screens (`switch_screen`), unlock password-protected screens (`enter_password`), acknowledge active alarms (`ack_alarm`), tap logical `(x, y)` coordinates on the `EA9-Run` touch canvas (`tap`), and cleanly stop `EA-Run.exe` (`stop`).
 - All live physical EA9 panel commands (`cmore_transfer_to_panel`, `cmore_read_from_panel`, `cmore_panel_command`) require explicit `confirm_live_panel=True`.
 - Automatic timestamped backups before project/CSV writes and JSONL audit logging (`~/.cmore-ea9-programmer-mcp/audit.jsonl`).
 
@@ -63,14 +64,14 @@ The 6-stage `SmartInstaller.ps1` wizard automatically:
 
 ```text
 ├── dist/
-│   ├── C-more-6.8-EA9-MCP-InstallerV2.3.cmd
-│   └── C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt
+│   ├── C-more-6.8-EA9-MCP-InstallerV2.4.cmd
+│   └── C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt
 ├── src/cmore_ea9_programmer_mcp/
-│   ├── server.py             # FastMCP server (85 tools, 4 resources, 3 prompts, HTTP port 8767)
+│   ├── server.py             # FastMCP server (91 tools, 4 resources, 3 prompts, HTTP port 8767)
 │   ├── cmore_controller.py   # High-level EA-PGM.exe v6.8 & EA-Run.exe orchestration
 │   ├── win_uia.py            # Win11 4K HiDPI Win32 + .NET WinForms + Simulator automation engine
 │   ├── cmore_csv.py          # 9-col Tag CSV, Do-more Symbolic bridge & EA9 layout planner
-│   ├── cmore_xls_recipe.py   # BIFF8 .XLS (Event/Message/Address/Language), UTF-16 Recipe & CLICK/Productivity bridges
+│   ├── cmore_xls_recipe.py   # BIFF8 .XLS, UTF-16 Recipe, Rockwell L5K/L5X & CLICK/Productivity bridges
 │   ├── knowledge.py          # 11 EA9 models, 21 protocols, 53 HMI objects (cmd_id 50001..50255), 128 colors
 │   ├── safety.py             # Live-panel confirmation interlocks, backups & JSONL audit log
 │   ├── config.py             # C-more_EA9_V6 discovery, PE version reader & UAC VirtualStore lookup
@@ -105,8 +106,12 @@ To rebuild the single-file self-extracting `.cmd` installer after making changes
 
 ---
 
-## Revision History (`V1.0` -> `V2.3`)
+## Revision History (`V1.0` -> `V2.4`)
 
+- **`V2.4` (`v2.4.0` — 2026-12-27) — 6 New Section 4 Zero-Touch Tools (`85` -> `91` Tools), Rockwell `.L5K`/`.L5X` Bridge & Extended Subsystems:**
+  - Added **6 new tools**: `cmore_inspect_object_properties` (non-mutating multi-tab dialog & 1px geometry readback), `cmore_manage_tags` (direct `Tag Name Database` `40396` `list`/`add`/`edit`/`rename` with automatic bound-widget propagation/`delete`/`delete_unused`), `cmore_inspect_cross_reference_and_flow` (`TagName -> [{screen_number, object_name, object_type, property}]` across screens + Event Manager `.XLS` and BFS `orphan_screens` navigation graph), `cmore_save_protected_project` (`40292` read-only OEM deployment copy), `cmore_configure_custom_keypad` (`40403` `#11000..#11005` & `#11400..#11405` virtual keypads), and `cmore_convert_l5k_tags` (Allen-Bradley Studio 5000 `.L5K`/`.L5X`/Tag CSV & Micro800 CCW CSV converter for Protocols `409`, `415`, `413`).
+  - Extended `cmore_place_objects_batch` & `cmore_modify_screen_object` (+36 `HmiObjectPlacementInput` schema fields covering `Analog Meter` scale/Alarm Band, `Bar/Circle Meter`, `Slider`, `Numeric Entry` entry limits/prefix/suffix/header, `Radio Button`, `Step Switch`, `Tri-State Switch`, `Thumbwheel`, `Screen Selector`, `Key Button`, `Multi-State Bitmap`, `Animation Bitmap`, `Frame`, and `Set Language`), added Dual-Ethernet Port 2 (`EA-ECOM`) support to `cmore_configure_panel_network`, and added `enter_password` + `ack_alarm` to `cmore_simulator_control`.
+  - Hardened digits-only `uiNumericTextBox_Static` PIN entry in `cmore_configure_passwords`, pure `WM_SETTEXT` + `EN_CHANGE` scrolled `TextBox` updates, crash-safe `Screen Selector` pruning, and sub-2s Win32 `Tag Name Database` button lookup — verified 100% zero-touch against live `EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe`.
 - **`V2.3` (`v2.3.0` — 2026-12-27) — 100% Zero-Touch `85 / 85` Live Verification Hardening:**
   - Live-tested all `85 / 85` tools and `4 / 4` resources end-to-end against `EA-PGM.exe` `v6.81.0.0` and `EA-Run.exe` `v6.81.0.0` on Windows 11 4K `250%` HiDPI and resolved all 12 zero-touch edge cases.
   - Hardened `cmore_launch_simulator` & `cmore_simulator_control` (waits for `Simulation` control window before 4K side-by-side non-overlapping tiling, targets `SysListView32` 4th `Value` subitem cell with verified readback across Discrete/Numeric/ASCII tags, and uses cross-process UIA `ListItem` double-clicks for `switch_screen`).
@@ -128,7 +133,7 @@ To rebuild the single-file self-extracting `.cmd` installer after making changes
 - **`V1.0` (`v1.0.0` — 2026-12-26) — Initial Production Release (`41` Tools):**
   - Direct Win32 object creation (`50001..50255`), `.NET WinForms` (`ManagedPPG_EA*.dll`) non-blocking dialog engine, sub-second 1px `Property List` `DataGridView` geometry, 9-column EA9 Tag CSV two-step Import/Export, hardware safety interlocks, and single-file Windows 11 self-extracting `.cmd` installer.
 
-Full release notes & SHA-256 checksum history: [`CHANGELOG.md`](CHANGELOG.md) and [`dist/C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt).
+Full release notes & SHA-256 checksum history: [`CHANGELOG.md`](CHANGELOG.md) and [`dist/C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt).
 
 ## License
 

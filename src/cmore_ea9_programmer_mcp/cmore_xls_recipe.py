@@ -1747,3 +1747,567 @@ def convert_plc_tags_to_cmore(
         "tags": [t.to_dict() for t in tags],
         "csv_preview": "\n".join(csv_text.splitlines()[:15]),
     }
+
+
+# =============================================================================
+# 6. Allen-Bradley / Rockwell .L5K, .L5X & Micro800 Tag Bridge (Protocols 409/415/413)
+# =============================================================================
+
+_AB_ATOMIC_TYPES: dict[str, tuple[str, int]] = {
+    "BOOL": ("Discrete", 1),
+    "BIT": ("Discrete", 1),
+    "SINT": ("Signed_int_16", 1),
+    "INT": ("Signed_int_16", 1),
+    "USINT": ("Unsigned_int_16", 1),
+    "UINT": ("Unsigned_int_16", 1),
+    "BYTE": ("Unsigned_int_16", 1),
+    "WORD": ("Unsigned_int_16", 1),
+    "DINT": ("Signed_int_32", 1),
+    "UDINT": ("Unsigned_int_32", 1),
+    "DWORD": ("Unsigned_int_32", 1),
+    "REAL": ("Floating_PT_32", 1),
+    "LREAL": ("Floating_PT_32", 1),
+    "STRING": ("ASCII_String", 82),
+}
+
+_AB_BUILTIN_STRUCTS: dict[str, list[tuple[str, str, int]]] = {
+    "TIMER": [
+        ("PRE", "DINT", 0),
+        ("ACC", "DINT", 0),
+        ("EN", "BOOL", 0),
+        ("TT", "BOOL", 0),
+        ("DN", "BOOL", 0),
+    ],
+    "COUNTER": [
+        ("PRE", "DINT", 0),
+        ("ACC", "DINT", 0),
+        ("CU", "BOOL", 0),
+        ("CD", "BOOL", 0),
+        ("DN", "BOOL", 0),
+    ],
+    "CONTROL": [
+        ("LEN", "DINT", 0),
+        ("POS", "DINT", 0),
+        ("EN", "BOOL", 0),
+        ("DN", "BOOL", 0),
+        ("ER", "BOOL", 0),
+    ],
+    "PID": [
+        ("SP", "REAL", 0),
+        ("PV", "REAL", 0),
+        ("CV", "REAL", 0),
+        ("SO", "REAL", 0),
+        ("SWM", "BOOL", 0),
+        ("MO", "BOOL", 0),
+    ],
+}
+
+_AB_UNSUPPORTED_SYSTEM_TYPES: set[str] = {
+    "MESSAGE",
+    "MOTION_GROUP",
+    "AXIS_CIP_DRIVE",
+    "AXIS_SERVO",
+    "AXIS_SERVO_DRIVE",
+    "AXIS_VIRTUAL",
+    "AXIS_GENERIC",
+    "CAM",
+    "CAM_PROFILE",
+    "COORDINATE_SYSTEM",
+    "ALARM_ANALOG",
+    "ALARM_DIGITAL",
+}
+
+
+def _sanitize_cmore_ab_tag_name(raw_name: str, used_lower: set[str], max_len: int = 32) -> str:
+    """Convert a Rockwell symbolic path ('Program:MainProgram.OvenTimer.ACC') into a unique <=32-char C-more TagName."""
+    cleaned = re.sub(r"^Program:", "", raw_name.strip(), flags=re.IGNORECASE)
+    cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", cleaned)
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_") or "AB_TAG"
+    if len(cleaned) > max_len:
+        # Preserve readable head + leaf suffix
+        parts = cleaned.split("_")
+        suffix = "_" + "_".join(parts[-2:]) if len(parts) >= 3 else ("_" + parts[-1] if len(parts) >= 2 else "")
+        if len(suffix) >= max_len - 4:
+            cleaned = cleaned[:max_len]
+        else:
+            cleaned = cleaned[: max_len - len(suffix)].rstrip("_") + suffix
+    candidate = cleaned[:max_len]
+    idx = 1
+    while candidate.lower() in used_lower:
+        idx += 1
+        sfx = f"_{idx}"
+        candidate = f"{cleaned[: max_len - len(sfx)]}{sfx}"
+    used_lower.add(candidate.lower())
+    return candidate
+
+
+def _strip_l5k_comments(text: str) -> str:
+    """Strip Rockwell L5K (* ... *) and // comments while preserving quoted string literals."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_quote = False
+    while i < n:
+        ch = text[i]
+        if in_quote:
+            out.append(ch)
+            if ch == "$":
+                if i + 1 < n:
+                    out.append(text[i + 1])
+                    i += 2
+                    continue
+            elif ch == '"':
+                in_quote = False
+            i += 1
+            continue
+        if ch == '"':
+            in_quote = True
+            out.append(ch)
+            i += 1
+        elif ch == "(" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*)", i + 2)
+            i = n if end < 0 else (end + 2)
+            out.append(" ")
+        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl < 0 else nl
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _split_l5k_statements(block_body: str) -> list[str]:
+    """Split an L5K TAG or DATATYPE block body on top-level semicolons ';'."""
+    stmts: list[str] = []
+    cur: list[str] = []
+    depth_paren = 0
+    depth_brack = 0
+    in_quote = False
+    i = 0
+    n = len(block_body)
+    while i < n:
+        ch = block_body[i]
+        if in_quote:
+            cur.append(ch)
+            if ch == "$" and i + 1 < n:
+                cur.append(block_body[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_quote = False
+            i += 1
+            continue
+        if ch == '"':
+            in_quote = True
+            cur.append(ch)
+        elif ch == "(":
+            depth_paren += 1
+            cur.append(ch)
+        elif ch == ")":
+            depth_paren = max(0, depth_paren - 1)
+            cur.append(ch)
+        elif ch == "[":
+            depth_brack += 1
+            cur.append(ch)
+        elif ch == "]":
+            depth_brack = max(0, depth_brack - 1)
+            cur.append(ch)
+        elif ch == ";" and depth_paren == 0 and depth_brack == 0:
+            s = "".join(cur).strip()
+            if s:
+                stmts.append(s)
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail:
+        stmts.append(tail)
+    return stmts
+
+
+def convert_l5k_tags_to_cmore(
+    l5k_text_or_path: str | Path,
+    *,
+    device_name: str = "DEV001",
+    protocol_id: int = 409,
+    program_filter: str | None = None,
+    include_program_tags: bool = True,
+    expand_structures: bool = True,
+    max_array_elements: int = 16,
+    output_csv_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Convert Rockwell Studio 5000 / RSLogix 5000 (.L5K, .L5X, Tag CSV) or Micro800 CCW tag exports into a C-more EA9 Tag CSV (Protocols 409/415/413)."""
+    if isinstance(l5k_text_or_path, Path) or (
+        isinstance(l5k_text_or_path, str)
+        and "\n" not in l5k_text_or_path
+        and "<" not in l5k_text_or_path
+        and Path(l5k_text_or_path).is_file()
+    ):
+        raw_bytes = Path(l5k_text_or_path).read_bytes()
+        if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+            text = raw_bytes.decode("utf-16", errors="replace")
+        else:
+            text = raw_bytes.decode("utf-8-sig", errors="replace")
+    else:
+        text = str(l5k_text_or_path)
+
+    stripped = text.lstrip()
+    if not stripped:
+        return {"ok": True, "source_format": "empty", "protocol_id": int(protocol_id), "converted_count": 0, "tags": []}
+
+    # Maps: custom_strings[TYPE_UPPER] = char_len (1..128), udt_defs[TYPE_UPPER] = [(member_name, member_dtype, array_len)]
+    custom_strings: dict[str, int] = {}
+    udt_defs: dict[str, list[tuple[str, str, int]]] = dict(_AB_BUILTIN_STRUCTS)
+    # Raw extracted tag tuples: (scope_program_or_empty, tag_name, dtype_str, array_dims_list, alias_for_or_empty)
+    raw_tags: list[tuple[str, str, str, list[int], str]] = []
+    source_format = "l5k"
+
+    if stripped.startswith("<"):
+        # 1. Studio 5000 / RSLogix 5000 .L5X XML format
+        import xml.etree.ElementTree as ET
+
+        source_format = "l5x"
+        root = ET.fromstring(stripped)
+
+        def _lname(tag_s: str) -> str:
+            return tag_s.rsplit("}", 1)[-1] if "}" in tag_s else tag_s
+
+        for dt_el in root.iter():
+            if _lname(dt_el.tag) != "DataType":
+                continue
+            dt_name = (dt_el.attrib.get("Name") or "").strip()
+            if not dt_name:
+                continue
+            fam = (dt_el.attrib.get("Family") or "").strip().lower()
+            members: list[tuple[str, str, int]] = []
+            str_dim = 0
+            for m_el in dt_el.iter():
+                if _lname(m_el.tag) != "Member":
+                    continue
+                if (m_el.attrib.get("Hidden") or "").strip().lower() == "true":
+                    continue
+                m_name = (m_el.attrib.get("Name") or "").strip()
+                m_dt = (m_el.attrib.get("DataType") or "").strip()
+                if not m_name or not m_dt or m_name.upper().startswith("ZZZZZZZZZZ"):
+                    continue
+                m_dim_raw = (m_el.attrib.get("Dimension") or "0").strip()
+                m_dim = int(m_dim_raw.split()[0]) if m_dim_raw.split()[0].isdigit() else 0
+                if m_name.upper() == "DATA" and m_dt.upper() == "SINT" and m_dim > 0:
+                    str_dim = m_dim
+                members.append((m_name, m_dt, m_dim))
+            if fam == "stringfamily" or (
+                str_dim > 0 and any(m[0].upper() == "LEN" for m in members)
+            ):
+                custom_strings[dt_name.upper()] = max(1, min(128, str_dim or 82))
+            elif members:
+                udt_defs[dt_name.upper()] = members
+
+        def _collect_l5x_tags(tags_parent: Any, scope_prog: str) -> None:
+            for ch in list(tags_parent):
+                if _lname(ch.tag) != "Tag":
+                    continue
+                t_name = (ch.attrib.get("Name") or "").strip()
+                if not t_name:
+                    continue
+                t_type = (ch.attrib.get("TagType") or "Base").strip().lower()
+                dt_s = (ch.attrib.get("DataType") or "").strip()
+                alias_for = (ch.attrib.get("AliasFor") or "").strip() if t_type == "alias" else ""
+                dims_raw = (ch.attrib.get("Dimensions") or "").strip()
+                dims = [int(tok) for tok in re.split(r"[\s,]+", dims_raw) if tok.isdigit() and int(tok) > 0]
+                raw_tags.append((scope_prog, t_name, dt_s, dims, alias_for))
+
+        for ctrl_el in root.iter():
+            if _lname(ctrl_el.tag) == "Controller":
+                for sub in list(ctrl_el):
+                    if _lname(sub.tag) == "Tags":
+                        _collect_l5x_tags(sub, "")
+                    elif _lname(sub.tag) == "Programs":
+                        for prog_el in list(sub):
+                            if _lname(prog_el.tag) == "Program":
+                                p_name = (prog_el.attrib.get("Name") or "").strip()
+                                for p_sub in list(prog_el):
+                                    if _lname(p_sub.tag) == "Tags":
+                                        _collect_l5x_tags(p_sub, p_name)
+    elif re.search(r"\b(CONTROLLER|TAG|DATATYPE|PROGRAM)\b", stripped) and (
+        "END_TAG" in stripped or "END_CONTROLLER" in stripped or "END_DATATYPE" in stripped
+    ):
+        # 2. Studio 5000 / RSLogix 5000 .L5K text format
+        source_format = "l5k"
+        clean_l5k = _strip_l5k_comments(stripped)
+
+        # Parse DATATYPE <Name> ... END_DATATYPE
+        for m_dt in re.finditer(
+            r"\bDATATYPE\s+([A-Za-z_][A-Za-z0-9_]*)\b(?:\s*\([^)]*\))?(.*?)\bEND_DATATYPE\b",
+            clean_l5k,
+            flags=re.DOTALL | re.IGNORECASE,
+        ):
+            udt_name = m_dt.group(1).strip()
+            body = m_dt.group(2)
+            members = []
+            str_dim = 0
+            for stmt in _split_l5k_statements(body):
+                # e.g. "SINT DATA[82] (Description := ...)" or "BIT Running ZZZZZZZZZZ0 : 0" or "REAL Speed_RPM"
+                head = stmt.split("(", 1)[0].split(":=", 1)[0].strip()
+                m_bit = re.match(r"^BIT\s+([A-Za-z_][A-Za-z0-9_]*)\s+[A-Za-z_][A-Za-z0-9_]*\s*:\s*\d+", head, re.IGNORECASE)
+                if m_bit:
+                    m_nm = m_bit.group(1)
+                    if not m_nm.upper().startswith("ZZZZZZZZZZ"):
+                        members.append((m_nm, "BOOL", 0))
+                    continue
+                m_mem = re.match(
+                    r"^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[([\d,\s]+)\])?",
+                    head,
+                )
+                if not m_mem:
+                    continue
+                m_type_s, m_nm, m_dim_s = m_mem.group(1), m_mem.group(2), m_mem.group(3) or ""
+                if m_nm.upper().startswith("ZZZZZZZZZZ"):
+                    continue
+                dims_m = [int(x) for x in re.split(r"[\s,]+", m_dim_s) if x.isdigit()]
+                dim0 = dims_m[0] if dims_m else 0
+                if m_nm.upper() == "DATA" and m_type_s.upper() == "SINT" and dim0 > 0:
+                    str_dim = dim0
+                members.append((m_nm, m_type_s, dim0))
+            if str_dim > 0 and any(m[0].upper() == "LEN" for m in members):
+                custom_strings[udt_name.upper()] = max(1, min(128, str_dim))
+            elif members:
+                udt_defs[udt_name.upper()] = members
+
+        def _parse_l5k_tag_block(tag_body: str, scope_prog: str) -> None:
+            for stmt in _split_l5k_statements(tag_body):
+                head = stmt.split(":=", 1)[0].split("(", 1)[0].strip()
+                # Alias syntax: "Start_PB OF Local:1:I.Data.0"
+                m_alias = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s+OF\s+([^\s(;]+)", head, re.IGNORECASE)
+                if m_alias:
+                    raw_tags.append((scope_prog, m_alias.group(1), "", [], m_alias.group(2).strip()))
+                    continue
+                # Base syntax: "Motor_Speed : REAL" or "Batch_Counts : DINT[4]"
+                m_base = re.match(
+                    r"^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s*\[([\d,\s]+)\])?",
+                    head,
+                )
+                if m_base:
+                    dims_b = [int(x) for x in re.split(r"[\s,]+", m_base.group(3) or "") if x.isdigit() and int(x) > 0]
+                    raw_tags.append((scope_prog, m_base.group(1), m_base.group(2), dims_b, ""))
+
+        # Extract PROGRAM ... END_PROGRAM blocks first, masking them out before controller-scope TAG scan
+        prog_spans: list[tuple[int, int]] = []
+        for m_prog in re.finditer(
+            r"\bPROGRAM\s+([A-Za-z_][A-Za-z0-9_]*)\b(?:\s*\([^)]*\))?(.*?)\bEND_PROGRAM\b",
+            clean_l5k,
+            flags=re.DOTALL | re.IGNORECASE,
+        ):
+            prog_name = m_prog.group(1).strip()
+            prog_body = m_prog.group(2)
+            prog_spans.append((m_prog.start(), m_prog.end()))
+            for m_ptag in re.finditer(r"\bTAG\b(.*?)\bEND_TAG\b", prog_body, flags=re.DOTALL | re.IGNORECASE):
+                _parse_l5k_tag_block(m_ptag.group(1), prog_name)
+
+        # Mask PROGRAM blocks and scan top-level controller TAG ... END_TAG blocks
+        masked_chars = list(clean_l5k)
+        for s_idx, e_idx in prog_spans:
+            for k in range(s_idx, e_idx):
+                masked_chars[k] = " "
+        controller_only = "".join(masked_chars)
+        for m_ctag in re.finditer(r"\bTAG\b(.*?)\bEND_TAG\b", controller_only, flags=re.DOTALL | re.IGNORECASE):
+            _parse_l5k_tag_block(m_ctag.group(1), "")
+    else:
+        # 3. RSLogix 5000 Tag CSV (TYPE,SCOPE,NAME,DESCRIPTION,DATATYPE,SPECIFIER,...) or Micro800 CCW CSV
+        source_format = "rockwell_csv"
+        lines_csv = [
+            ln
+            for ln in stripped.splitlines()
+            if ln.strip() and not ln.lstrip().lower().startswith(("remark,", "//", "#"))
+        ]
+        # Skip RSLogix version line like '0.3' if present before header
+        if lines_csv and re.match(r"^\d+(\.\d+)?$", lines_csv[0].strip().strip('"')):
+            lines_csv = lines_csv[1:]
+        rows_csv = list(csv.reader(io.StringIO("\n".join(lines_csv))))
+        if rows_csv:
+            hdr = [c.strip().lower() for c in rows_csv[0]]
+            if "type" in hdr and "name" in hdr and ("datatype" in hdr or "data type" in hdr):
+                c_type = hdr.index("type")
+                c_scope = hdr.index("scope") if "scope" in hdr else -1
+                c_name = hdr.index("name")
+                c_dt = hdr.index("datatype") if "datatype" in hdr else hdr.index("data type")
+                c_spec = hdr.index("specifier") if "specifier" in hdr else -1
+                for r in rows_csv[1:]:
+                    if len(r) <= max(c_type, c_name):
+                        continue
+                    row_kind = r[c_type].strip().upper()
+                    if row_kind not in ("TAG", "ALIAS"):
+                        continue
+                    sc = r[c_scope].strip() if 0 <= c_scope < len(r) else ""
+                    nm = r[c_name].strip()
+                    dt_raw = r[c_dt].strip() if 0 <= c_dt < len(r) else ""
+                    spec = r[c_spec].strip() if 0 <= c_spec < len(r) else ""
+                    m_arr = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\[([\d,\s]+)\]$", dt_raw)
+                    dims_c: list[int] = []
+                    if m_arr:
+                        dt_raw = m_arr.group(1)
+                        dims_c = [int(x) for x in re.split(r"[\s,]+", m_arr.group(2)) if x.isdigit() and int(x) > 0]
+                    alias_c = spec if row_kind == "ALIAS" else ""
+                    raw_tags.append((sc, nm, dt_raw, dims_c, alias_c))
+            else:
+                # Micro800 Connected Components Workbench CSV ('Name'/'Variable Name', 'Data Type', 'Dimension')
+                source_format = "micro800_csv"
+
+                def _col_idx(*cands: str) -> int:
+                    for cd in cands:
+                        for idx_h, hv in enumerate(hdr):
+                            if cd == hv or cd in hv:
+                                return idx_h
+                    return -1
+
+                c_nm = _col_idx("variable name", "tag name", "name", "symbol")
+                c_dt = _col_idx("data type", "datatype", "type")
+                c_dm = _col_idx("dimension", "array")
+                start_r = 1 if (c_nm >= 0 or c_dt >= 0) else 0
+                if c_nm < 0:
+                    c_nm = 0
+                if c_dt < 0:
+                    c_dt = 1
+                for r in rows_csv[start_r:]:
+                    if not r or len(r) <= c_nm or not r[c_nm].strip():
+                        continue
+                    nm = r[c_nm].strip()
+                    dt_raw = r[c_dt].strip() if 0 <= c_dt < len(r) else "BOOL"
+                    dm_raw = r[c_dm].strip() if 0 <= c_dm < len(r) else ""
+                    m_arr = re.search(r"\[(\d+)(?:\.\.(\d+))?\]", dt_raw + " " + dm_raw)
+                    dims_m8: list[int] = []
+                    if m_arr:
+                        dt_raw = dt_raw.split("[", 1)[0].strip()
+                        lo = int(m_arr.group(1))
+                        hi = int(m_arr.group(2)) if m_arr.group(2) is not None else (lo - 1 if lo > 0 else 0)
+                        cnt_m8 = (hi - lo + 1) if m_arr.group(2) is not None else lo
+                        if cnt_m8 > 0:
+                            dims_m8 = [cnt_m8]
+                    elif dm_raw.isdigit() and int(dm_raw) > 0:
+                        dims_m8 = [int(dm_raw)]
+                    raw_tags.append(("", nm, dt_raw, dims_m8, ""))
+
+    # Build lookup of base tag data types for resolving ALIAS tags
+    base_types: dict[str, str] = {}
+    for sc, nm, dt_s, _dims, _al in raw_tags:
+        if dt_s:
+            key_full = f"{sc}.{nm}".lower() if sc else nm.lower()
+            base_types[key_full] = dt_s
+            base_types[nm.lower()] = dt_s
+
+    tags: list[CmoreTagRecord] = []
+    used_names: set[str] = set()
+    skipped = 0
+    cap_elems = max(1, int(max_array_elements))
+    prog_flt = program_filter.strip().lower() if program_filter else None
+    is_micro800 = int(protocol_id) in (413, 415)
+
+    def _emit_leaf(cmore_name_seed: str, plc_addr: str, leaf_dt_upper: str) -> bool:
+        if leaf_dt_upper in custom_strings:
+            cm_dt, cm_cnt = ("ASCII_String", custom_strings[leaf_dt_upper])
+        elif leaf_dt_upper in _AB_ATOMIC_TYPES:
+            cm_dt, cm_cnt = _AB_ATOMIC_TYPES[leaf_dt_upper]
+        else:
+            return False
+        t_name = _sanitize_cmore_ab_tag_name(cmore_name_seed, used_names)
+        tags.append(
+            CmoreTagRecord(
+                protocol_id=int(protocol_id),
+                device_name=device_name,
+                tag_name=t_name,
+                data_type=cm_dt,
+                data_count=cm_cnt,
+                retentive=0,
+                address=plc_addr,
+                array_start=0,
+                array_end=0,
+            )
+        )
+        return True
+
+    def _expand_type(name_seed: str, addr_prefix: str, dt_upper: str, depth: int = 0) -> int:
+        if dt_upper in _AB_ATOMIC_TYPES or dt_upper in custom_strings:
+            return 1 if _emit_leaf(name_seed, addr_prefix, dt_upper) else 0
+        if not expand_structures or depth >= 3 or dt_upper in _AB_UNSUPPORTED_SYSTEM_TYPES:
+            return 0
+        members = udt_defs.get(dt_upper)
+        if not members:
+            return 0
+        added = 0
+        for m_nm, m_dt, m_dim in members:
+            m_dt_up = m_dt.strip().upper()
+            if m_dim > 0 and not (m_nm.upper() == "DATA" and m_dt_up == "SINT"):
+                for idx_m in range(min(m_dim, cap_elems)):
+                    added += _expand_type(
+                        f"{name_seed}_{m_nm}_{idx_m}",
+                        f"{addr_prefix}.{m_nm}[{idx_m}]",
+                        m_dt_up,
+                        depth + 1,
+                    )
+            else:
+                added += _expand_type(
+                    f"{name_seed}_{m_nm}",
+                    f"{addr_prefix}.{m_nm}",
+                    m_dt_up,
+                    depth + 1,
+                )
+        return added
+
+    for sc, nm, dt_s, dims, alias_for in raw_tags:
+        if sc:
+            if not include_program_tags:
+                skipped += 1
+                continue
+            if prog_flt and sc.lower() != prog_flt:
+                skipped += 1
+                continue
+
+        eff_dt = dt_s.strip().upper()
+        if not eff_dt and alias_for:
+            # Resolve alias data type from base tag or bit-level I/O specifier (e.g. 'Local:1:I.Data.0')
+            root_target = alias_for.split("[", 1)[0].split(".", 1)[0].lower()
+            if re.search(r"\.\d+$", alias_for):
+                eff_dt = "BOOL"
+            elif f"{sc}.{root_target}".lower() in base_types and "." not in alias_for:
+                eff_dt = base_types[f"{sc}.{root_target}".lower()].upper()
+            elif root_target in base_types and "." not in alias_for:
+                eff_dt = base_types[root_target].upper()
+
+        if not eff_dt or eff_dt in _AB_UNSUPPORTED_SYSTEM_TYPES:
+            skipped += 1
+            continue
+
+        # In EA9 Protocol 409 (Control/CompactLogix), program-scoped tags address as 'Program:<Prog>.<Tag>'
+        addr_base = (f"Program:{sc}.{nm}" if (sc and not is_micro800) else nm)
+        seed_base = f"{sc}_{nm}" if sc else nm
+
+        if dims:
+            # Expand 1D (or first dimension) up to max_array_elements
+            emitted = 0
+            for idx_a in range(min(dims[0], cap_elems)):
+                emitted += _expand_type(f"{seed_base}_{idx_a}", f"{addr_base}[{idx_a}]", eff_dt, 0)
+            if emitted == 0:
+                skipped += 1
+        else:
+            emitted = _expand_type(seed_base, addr_base, eff_dt, 0)
+            if emitted == 0:
+                skipped += 1
+
+    val = validate_tags(tags)
+    csv_text = generate_tag_csv(tags, output_path=output_csv_path)
+    return {
+        "ok": val.valid,
+        "source_format": source_format,
+        "protocol_id": int(protocol_id),
+        "device_name": device_name,
+        "converted_count": len(tags),
+        "skipped_count": skipped,
+        "udt_count": max(0, len(udt_defs) - len(_AB_BUILTIN_STRUCTS)),
+        "custom_string_types": custom_strings,
+        "output_csv_path": str(output_csv_path) if output_csv_path else None,
+        "validation": val.to_dict(),
+        "tags": [t.to_dict() for t in tags],
+        "csv_preview": "\n".join(csv_text.splitlines()[:15]),
+    }
+

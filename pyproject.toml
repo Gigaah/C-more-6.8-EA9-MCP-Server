@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cmore-ea9-programmer-mcp"
-version = "2.3.0"
-description = "Windows 11 MCP Server for AutomationDirect C-more Programming Software Ver 6.8 (EA9 Series Panels: Hybrid CSV/BIFF8-XLS/UTF-16-Recipe Database Engine + Do-more Symbolic/CLICK/Productivity PLC Tag Bridges + Multi-Tab Complex Object & Screen CRUD + Interactive EA-Run.exe Simulator Control)."
+version = "2.4.0"
+description = "Windows 11 MCP Server for AutomationDirect C-more Programming Software Ver 6.8 (EA9 Series Panels: 91 Zero-Touch Tools — Hybrid CSV/BIFF8-XLS/UTF-16-Recipe Database Engine + Rockwell L5K/L5X & Do-more/CLICK/Productivity PLC Tag Bridges + Live Tag DB CRUD, Object Readback & Cross-Reference + Multi-Tab Object/Screen CRUD + Interactive EA-Run.exe Simulator Control)."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

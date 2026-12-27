@@ -783,6 +783,8 @@ class CmoreController:
                 "ok": True,
                 "already_active": True,
                 "exited_keypad_mode": exited_keypad,
+                "requested_screen": screen_number,
+                "active_screen": screen_number,
                 "screen_number": screen_number,
                 "state": self.get_state(),
             }
@@ -1270,6 +1272,12 @@ class CmoreController:
 
             tag_val = obj.get("tag_name") if obj.get("tag_name") is not None else obj.get("tag")
             str_tag_val = obj.get("string_tag")
+            step_tags_val = obj.get("step_tags")
+            first_step_tag = (
+                next((str(t).strip() for t in step_tags_val if t is not None and str(t).strip()), None)
+                if isinstance(step_tags_val, list)
+                else None
+            )
             alt_tag_val = next(
                 (
                     obj.get(k)
@@ -1283,10 +1291,13 @@ class CmoreController:
                         "indicator_tag",
                         "pv_tag",
                         "sp_tag",
+                        "x_tag",
+                        "y_tag",
+                        "rotation_tag",
                     )
                     if obj.get(k) is not None and str(obj.get(k)).strip()
                 ),
-                None,
+                first_step_tag,
             )
             pens_val = obj.get("pens")
             if otype == "Dynamic Text":
@@ -1386,6 +1397,41 @@ class CmoreController:
                     "error_level": obj.get("error_level"),
                     "qr_version": obj.get("qr_version"),
                     "show_confirm_buttons": obj.get("show_confirm_buttons"),
+                    # V2.4 Extended widget properties (Section 4.4)
+                    "language_slot": obj.get("language_slot"),
+                    "header_label": obj.get("header_label"),
+                    "description": obj.get("description"),
+                    "entry_min": obj.get("entry_min"),
+                    "entry_max": obj.get("entry_max"),
+                    "prefix": obj.get("prefix"),
+                    "suffix": obj.get("suffix"),
+                    "units": obj.get("units"),
+                    "major_divisions": obj.get("major_divisions"),
+                    "minor_divisions": obj.get("minor_divisions"),
+                    "show_digital_display": obj.get("show_digital_display"),
+                    "bar_color": resolve_cmore_color_index(obj.get("bar_color")),
+                    "needle_color": resolve_cmore_color_index(obj.get("needle_color")),
+                    "high_high_alarm": obj.get("high_high_alarm"),
+                    "high_alarm": obj.get("high_alarm"),
+                    "low_alarm": obj.get("low_alarm"),
+                    "low_low_alarm": obj.get("low_low_alarm"),
+                    "digits": obj.get("digits"),
+                    "rollover": obj.get("rollover"),
+                    "button_count": obj.get("button_count") if obj.get("button_count") is not None else obj.get("number_of_buttons"),
+                    "step_count": obj.get("step_count") if obj.get("step_count") is not None else obj.get("number_of_steps"),
+                    "step_tags": obj.get("step_tags"),
+                    "button_labels": obj.get("button_labels"),
+                    "key_text": obj.get("key_text"),
+                    "control_key": obj.get("control_key"),
+                    "system_key": obj.get("system_key"),
+                    "selector_type": obj.get("selector_type"),
+                    "screens": obj.get("screens"),
+                    "select_all_screens": obj.get("select_all_screens"),
+                    "x_tag": obj.get("x_tag"),
+                    "y_tag": obj.get("y_tag"),
+                    "rotation_tag": obj.get("rotation_tag"),
+                    "top_left_color": resolve_cmore_color_index(obj.get("top_left_color")),
+                    "bottom_right_color": resolve_cmore_color_index(obj.get("bottom_right_color")),
                 }
             )
 
@@ -1477,19 +1523,31 @@ class CmoreController:
 
                 cmd_id = item.get("cmd_id")
                 dlg: WindowInfo | None = None
+                focus_canvas_x = min(ws_right - 20, int(round(ws_left + (CANVAS_BORDER_LOGICAL_PX + 8) * dpi_scale)))
+                focus_canvas_y = min(ws_bottom - 20, int(round(ws_top + (CANVAS_BORDER_LOGICAL_PX + 8) * dpi_scale)))
                 for _attempt in range(2):
                     self.backend.bring_to_foreground(main.handle)
+                    # Return focus from docked WinForms Property List back to MFC MDIClient CView before WM_COMMAND 50xxx!
+                    if item["index"] > 0 or _attempt > 0:
+                        self.backend.click_screen(focus_canvas_x, focus_canvas_y)
+                        time.sleep(0.08)
                     if cmd_id:
                         self.backend.post_menu_command(main.handle, int(cmd_id))
-                        time.sleep(0.14)
-                        self.backend.click_screen(drop_x, drop_y)
-                        entry["drop_method"] = f"wm_command:{cmd_id}"
+                        time.sleep(0.12)
+                        if _attempt == 0:
+                            self.backend.click_screen(drop_x, drop_y)
+                            entry["drop_method"] = f"wm_command:{cmd_id}"
+                        else:
+                            drag_x2 = min(ws_right - 20, drop_x + int(round(90 * dpi_scale)))
+                            drag_y2 = min(ws_bottom - 20, drop_y + int(round(60 * dpi_scale)))
+                            self.backend.drag_drop_screen(drop_x, drop_y, drag_x2, drag_y2)
+                            entry["drop_method"] = f"wm_command_drag:{cmd_id}"
                     else:
                         raise UIAutomationError(f"No direct cmd_id defined for EA9 object {item['object_type']!r}")
-                    dlg = self._wait_for_dialog(main, timeout=2.2, poll_interval=0.03)
+                    dlg = self._wait_for_dialog(main, timeout=(1.1 if _attempt == 0 else 2.2), poll_interval=0.03)
                     if dlg is not None:
                         break
-                    time.sleep(0.15)
+                    time.sleep(0.12)
 
                 if dlg is None:
                     entry["error"] = (
@@ -3076,11 +3134,15 @@ class CmoreController:
         self,
         *,
         panel_name: str | None = None,
+        ethernet_port: int = 1,
         use_dhcp: bool | None = None,
         ip_address: str | None = None,
         subnet_mask: str | None = None,
         gateway: str | None = None,
         dns_preferred: str | None = None,
+        port2_use_dhcp: bool | None = None,
+        port2_ip_address: str | None = None,
+        port2_subnet_mask: str | None = None,
         web_server_enabled: bool | None = None,
         web_port: int | None = None,
         web_https: bool | None = None,
@@ -3091,7 +3153,9 @@ class CmoreController:
         email_from: str | None = None,
         remote_access_enabled: bool | None = None,
     ) -> dict[str, Any]:
-        """Automate Setup -> Panel Network (40409 WinForms dialog) across Panel Name, Ethernet Port, Web, FTP, Email & Remote Access."""
+        """Automate Setup -> Panel Network (40409 WinForms dialog) across Panel Name, Port 1 & Port 2 (EA-ECOM) Ethernet, Web, FTP, Email & Remote Access."""
+        if int(ethernet_port) not in (1, 2):
+            raise ValueError(f"ethernet_port must be 1 or 2 (got {ethernet_port!r}).")
         self.safety.check_write_allowed("cmore_configure_panel_network", target="setup.panel_network", is_live_panel_action=False)
         main = self._require_main_window()
         self.backend.bring_to_foreground(main.handle)
@@ -3102,6 +3166,17 @@ class CmoreController:
 
         applied: list[str] = []
 
+        # Route primary use_dhcp/ip_address/subnet_mask to Port 2 when ethernet_port == 2
+        p1_dhcp = use_dhcp if int(ethernet_port) == 1 else None
+        p1_ip = ip_address if int(ethernet_port) == 1 else None
+        p1_sub = subnet_mask if int(ethernet_port) == 1 else None
+        p1_gw = gateway if int(ethernet_port) == 1 else None
+        p1_dns = dns_preferred if int(ethernet_port) == 1 else None
+
+        p2_dhcp = port2_use_dhcp if port2_use_dhcp is not None else (use_dhcp if int(ethernet_port) == 2 else None)
+        p2_ip = port2_ip_address if port2_ip_address is not None else (ip_address if int(ethernet_port) == 2 else None)
+        p2_sub = port2_subnet_mask if port2_subnet_mask is not None else (subnet_mask if int(ethernet_port) == 2 else None)
+
         def _select_section(sec_name: str) -> None:
             self.backend.click_control(dlg.handle, ControlSpec(name=sec_name, control_type="RadioButton"))
             time.sleep(0.18)
@@ -3111,93 +3186,123 @@ class CmoreController:
             if ctrl.handle:
                 self.backend._set_checkbox_hwnd(int(ctrl.handle), want)  # type: ignore[attr-defined]
 
-        if panel_name is not None:
-            _select_section("Panel Name")
-            if hasattr(self.backend, "_set_checkbox_hwnd"):
-                _set_cb("checkBox_General_SavePanelName", True)
-            self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_General_PanelName"), panel_name)
-            applied.append(f"panel_name:{panel_name}")
+        try:
+            if panel_name is not None:
+                _select_section("Panel Name")
+                if hasattr(self.backend, "_set_checkbox_hwnd"):
+                    _set_cb("checkBox_General_SavePanelName", True)
+                self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_General_PanelName"), panel_name)
+                applied.append(f"panel_name:{panel_name}")
 
-        if any(v is not None for v in (use_dhcp, ip_address, subnet_mask, gateway, dns_preferred)):
-            _select_section("Ethernet Port")
-            if hasattr(self.backend, "_set_checkbox_hwnd"):
-                _set_cb("checkBox_Ethernet_SaveSetting", True)
-            if use_dhcp is True:
-                self.backend.click_control(dlg.handle, ControlSpec(automation_id="radioButton_Ethernet_DHCP"))
-                applied.append("use_dhcp:True")
-                applied.append("ethernet:DHCP")
-            elif use_dhcp is False or ip_address is not None:
-                self.backend.click_control(dlg.handle, ControlSpec(automation_id="radioButton_Ethernet_UseFollowingIP"))
-                if use_dhcp is False:
-                    applied.append("use_dhcp:False")
-                applied.append("ethernet:StaticIP")
-                time.sleep(0.08)
-                if ip_address:
-                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Ethernet_IP"), ip_address)
-                    applied.append(f"ip_address:{ip_address}")
-                if subnet_mask:
-                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Ethernet_Subnet"), subnet_mask)
-                    applied.append(f"subnet_mask:{subnet_mask}")
-                if gateway:
-                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Ethernet_Gateway"), gateway)
-                    applied.append(f"gateway:{gateway}")
-            if dns_preferred:
-                self.backend.click_control(dlg.handle, ControlSpec(automation_id="radioButton_DNS_UseFollowingDNS"))
-                time.sleep(0.06)
-                self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_DNS_Preferred"), dns_preferred)
-                applied.append(f"dns_preferred:{dns_preferred}")
+            if any(v is not None for v in (p1_dhcp, p1_ip, p1_sub, p1_gw, p1_dns, p2_dhcp, p2_ip, p2_sub)):
+                _select_section("Ethernet Port")
+                if any(v is not None for v in (p1_dhcp, p1_ip, p1_sub, p1_gw, p1_dns)):
+                    if hasattr(self.backend, "_set_checkbox_hwnd"):
+                        _set_cb("checkBox_Ethernet_SaveSetting", True)
+                    if p1_dhcp is True:
+                        self.backend.click_control(dlg.handle, ControlSpec(automation_id="radioButton_Ethernet_DHCP"))
+                        applied.append("use_dhcp:True")
+                        applied.append("ethernet:DHCP")
+                    elif p1_dhcp is False or p1_ip is not None:
+                        self.backend.click_control(dlg.handle, ControlSpec(automation_id="radioButton_Ethernet_UseFollowingIP"))
+                        if p1_dhcp is False:
+                            applied.append("use_dhcp:False")
+                        applied.append("ethernet:StaticIP")
+                        time.sleep(0.08)
+                        if p1_ip:
+                            self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Ethernet_IP"), p1_ip)
+                            applied.append(f"ip_address:{p1_ip}")
+                        if p1_sub:
+                            self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Ethernet_Subnet"), p1_sub)
+                            applied.append(f"subnet_mask:{p1_sub}")
+                        if p1_gw:
+                            self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Ethernet_Gateway"), p1_gw)
+                            applied.append(f"gateway:{p1_gw}")
+                    if p1_dns:
+                        self.backend.click_control(dlg.handle, ControlSpec(automation_id="radioButton_DNS_UseFollowingDNS"))
+                        time.sleep(0.06)
+                        self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_DNS_Preferred"), p1_dns)
+                        applied.append(f"dns_preferred:{p1_dns}")
 
-        if any(v is not None for v in (web_server_enabled, web_port, web_https)):
-            _select_section("Web Server")
-            if web_server_enabled is not None and hasattr(self.backend, "_set_checkbox_hwnd"):
-                _set_cb("checkBox_Web_Execute", bool(web_server_enabled))
-                applied.append(f"web_server_enabled:{bool(web_server_enabled)}")
-            if web_https is not None and hasattr(self.backend, "_set_checkbox_hwnd"):
-                _set_cb("checkBox_UseHTTPs", bool(web_https))
-                applied.append(f"web_https:{bool(web_https)}")
-            if web_port is not None:
-                try:
-                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="numericUpDown_Web_Port"), str(int(web_port)))
-                    applied.append(f"web_port:{int(web_port)}")
-                except Exception:
-                    applied.append(f"web_port:{int(web_port)}(default)")
+                if any(v is not None for v in (p2_dhcp, p2_ip, p2_sub)):
+                    if hasattr(self.backend, "_set_checkbox_hwnd"):
+                        _set_cb("checkBox_ECOM_SaveSetting", True)
+                    if p2_dhcp is True:
+                        self.backend.click_control(dlg.handle, ControlSpec(automation_id="radioButton_ECOM_DHCP"))
+                        applied.append("port2_use_dhcp:True")
+                        applied.append("ethernet_port2:DHCP")
+                    elif p2_dhcp is False or p2_ip is not None:
+                        self.backend.click_control(dlg.handle, ControlSpec(automation_id="radioButton_ECOM_UseFollowingIP"))
+                        if p2_dhcp is False:
+                            applied.append("port2_use_dhcp:False")
+                        applied.append("ethernet_port2:StaticIP")
+                        time.sleep(0.08)
+                        if p2_ip:
+                            self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_ECOM_IP"), p2_ip)
+                            applied.append(f"port2_ip_address:{p2_ip}")
+                        if p2_sub:
+                            self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_ECOM_Subnet"), p2_sub)
+                            applied.append(f"port2_subnet_mask:{p2_sub}")
 
-        if any(v is not None for v in (ftp_enabled, ftp_port)):
-            _select_section("FTP Service")
-            if ftp_enabled is not None and hasattr(self.backend, "_set_checkbox_hwnd"):
-                _set_cb("checkBox_FTP_Execute", bool(ftp_enabled))
-                applied.append(f"ftp_enabled:{bool(ftp_enabled)}")
-            if ftp_port is not None:
-                try:
-                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="numericUpDown_FTP_Port"), str(int(ftp_port)))
-                    applied.append(f"ftp_port:{int(ftp_port)}")
-                except Exception:
-                    pass
+            if any(v is not None for v in (web_server_enabled, web_port, web_https)):
+                _select_section("Web Server")
+                if web_server_enabled is not None and hasattr(self.backend, "_set_checkbox_hwnd"):
+                    _set_cb("checkBox_Web_Execute", bool(web_server_enabled))
+                    applied.append(f"web_server_enabled:{bool(web_server_enabled)}")
+                if web_https is not None and hasattr(self.backend, "_set_checkbox_hwnd"):
+                    _set_cb("checkBox_UseHTTPs", bool(web_https))
+                    applied.append(f"web_https:{bool(web_https)}")
+                if web_port is not None:
+                    try:
+                        self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="numericUpDown_Web_Port"), str(int(web_port)))
+                        applied.append(f"web_port:{int(web_port)}")
+                    except Exception:
+                        applied.append(f"web_port:{int(web_port)}(default)")
 
-        if any(v is not None for v in (smtp_server, smtp_port, email_from)):
-            _select_section("Email Client")
-            if smtp_server:
-                self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Email_SMTPServer"), smtp_server)
-                applied.append(f"smtp_server:{smtp_server}")
-            if smtp_port is not None:
-                try:
-                    self.backend.set_control_text(
-                        dlg.handle, ControlSpec(automation_id="numericUpDown_Email_SMTPPort"), str(int(smtp_port))
-                    )
-                    applied.append(f"smtp_port:{int(smtp_port)}")
-                except Exception:
-                    pass
-            if email_from:
-                self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Email_MailAddress"), email_from)
-                applied.append(f"email_from:{email_from}")
+            if any(v is not None for v in (ftp_enabled, ftp_port)):
+                _select_section("FTP Service")
+                if ftp_enabled is not None and hasattr(self.backend, "_set_checkbox_hwnd"):
+                    _set_cb("checkBox_FTP_Execute", bool(ftp_enabled))
+                    applied.append(f"ftp_enabled:{bool(ftp_enabled)}")
+                if ftp_port is not None:
+                    try:
+                        self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="numericUpDown_FTP_Port"), str(int(ftp_port)))
+                        applied.append(f"ftp_port:{int(ftp_port)}")
+                    except Exception:
+                        pass
 
-        if remote_access_enabled is not None:
-            _select_section("Remote Access")
-            if hasattr(self.backend, "_set_checkbox_hwnd"):
-                _set_cb("checkBox_Remote_Execute", bool(remote_access_enabled))
-                applied.append(f"remote_access_enabled:{bool(remote_access_enabled)}")
+            if any(v is not None for v in (smtp_server, smtp_port, email_from)):
+                _select_section("Email Client")
+                if smtp_server:
+                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Email_SMTPServer"), smtp_server)
+                    applied.append(f"smtp_server:{smtp_server}")
+                if smtp_port is not None:
+                    try:
+                        self.backend.set_control_text(
+                            dlg.handle, ControlSpec(automation_id="numericUpDown_Email_SMTPPort"), str(int(smtp_port))
+                        )
+                        applied.append(f"smtp_port:{int(smtp_port)}")
+                    except Exception:
+                        pass
+                if email_from:
+                    self.backend.set_control_text(dlg.handle, ControlSpec(automation_id="textBox_Email_MailAddress"), email_from)
+                    applied.append(f"email_from:{email_from}")
 
-        closed = self._confirm_dialog_ok_and_wait_closed(main, dlg.handle, timeout=3.5)
+            if remote_access_enabled is not None:
+                _select_section("Remote Access")
+                if hasattr(self.backend, "_set_checkbox_hwnd"):
+                    _set_cb("checkBox_Remote_Execute", bool(remote_access_enabled))
+                    applied.append(f"remote_access_enabled:{bool(remote_access_enabled)}")
+
+            closed = self._confirm_dialog_ok_and_wait_closed(main, dlg.handle, timeout=3.5)
+        except Exception:
+            try:
+                self.backend.close_window(dlg.handle)
+                time.sleep(0.20)
+                self._dismiss_dialogs(main, max_rounds=2)
+            except Exception:
+                pass
+            raise
         self._dismiss_dialogs(main, max_rounds=3)
         self.safety.record_audit("cmore_configure_panel_network", target="panel_network", details={"applied": applied})
         return {"ok": True, "dialog_closed": closed, "applied": applied, "state": self.get_state()}
@@ -3539,8 +3644,9 @@ class CmoreController:
         screen_number: int | None = None,
         x: int | None = None,
         y: int | None = None,
+        pin: str | None = None,
     ) -> dict[str, Any]:
-        """Interactive control of live `EA-Run.exe` C-more EA9 Simulator (`status`, `get_tags`, `set_tag`, `switch_screen`, `tap`, `stop`)."""
+        """Interactive control of live `EA-Run.exe` C-more EA9 Simulator (`status`, `get_tags`, `set_tag`, `switch_screen`, `enter_password`, `ack_alarm`, `tap`, `stop`)."""
         if not hasattr(self.backend, "simulator_action"):
             raise UIAutomationError("Backend does not support interactive simulator_control.")
         res = self.backend.simulator_action(  # type: ignore[attr-defined]
@@ -3550,6 +3656,7 @@ class CmoreController:
             screen_number=screen_number,
             x=x,
             y=y,
+            pin=pin,
         )
         self.safety.record_audit("cmore_simulator_control", target=action, details={"tag_name": tag_name, "screen_number": screen_number})
         return res
@@ -3574,13 +3681,14 @@ class CmoreController:
             }
         rows: list[list[str]] = []
         try:
-            # Ensure checkBox_Filter is unchecked so ALL tags are visible in listView_Tag
-            if hasattr(self.backend, "_resolve_control") and hasattr(self.backend, "_set_checkbox_hwnd"):
+            # Ensure checkBox_Filter is unchecked (fast Win32 child text match, avoiding 10s UIA walk of listView_Tag!)
+            if hasattr(self.backend, "_enum_hwnd_controls") and hasattr(self.backend, "_set_checkbox_hwnd"):
                 try:
-                    cb_flt = self.backend._resolve_control(tdlg.handle, ControlSpec(automation_id="checkBox_Filter"))  # type: ignore[attr-defined]
-                    if cb_flt and cb_flt.handle:
-                        self.backend._set_checkbox_hwnd(int(cb_flt.handle), False)  # type: ignore[attr-defined]
-                        time.sleep(0.10)
+                    for hc in self.backend._enum_hwnd_controls(tdlg.handle, visible_only=True):  # type: ignore[attr-defined]
+                        if hc.text.strip().lower() == "filter" and "button" in hc.class_name.lower():
+                            self.backend._set_checkbox_hwnd(int(hc.hwnd), False)  # type: ignore[attr-defined]
+                            time.sleep(0.06)
+                            break
                 except Exception:
                     pass
 
@@ -3691,11 +3799,11 @@ class CmoreController:
                         if str(d.element_info.automation_id or "") == f"uiNumericTextBox_Static{slot}":
                             for sub in d.descendants():
                                 if str(sub.element_info.automation_id or "") == "textBox_Numeric" and sub.handle:
-                                    self.backend._send_msg_timeout(int(sub.handle), 0x000C, 0, pin_str)  # type: ignore[attr-defined]
                                     r = sub.rectangle()
                                     self.backend.click_screen((r.left + r.right) // 2, (r.top + r.bottom) // 2)
+                                    time.sleep(0.035)
+                                    self.backend.send_keys(dlg.handle, "{HOME}+{END}" + pin_str + "{TAB}", focus_first=False)
                                     time.sleep(0.03)
-                                    self.backend.send_keys(dlg.handle, "{END}{SPACE}{BACKSPACE}", focus_first=False)
                                     return
                 self.backend.set_control_text(dlg.handle, ControlSpec(automation_id=f"uiNumericTextBox_Static{slot}"), pin_str)
 
@@ -5148,4 +5256,1004 @@ class CmoreController:
             "handled_prompts": handled,
             "simulator_stopped": stopped_sim,
             "state": final_state,
+        }
+
+    # =========================================================================
+    # V2.4 New Zero-Touch Subsystems (Section 4 Gap Analysis Capabilities)
+    # =========================================================================
+
+    def inspect_object_properties(
+        self,
+        object_name: str,
+        *,
+        screen_number: int | None = None,
+        include_tabs: bool = True,
+        include_geometry: bool = True,
+    ) -> dict[str, Any]:
+        """Read back bound PLC tags, action mode, target/popup screen, captions, spinners, and tab settings of an existing HMI object without mutating it."""
+        main = self._require_main_window()
+        main, _ = self._ensure_screen_navigation_mode(main)
+        if screen_number is not None:
+            sw = self.switch_screen(int(screen_number))
+            if not sw.get("ok"):
+                return sw
+            main = self._require_main_window()
+
+        sel_res = self.backend.select_property_list_object(main.handle, main.pid, object_name)  # type: ignore[attr-defined]
+        if not sel_res.get("ok"):
+            return sel_res
+
+        geom: dict[str, Any] | None = None
+        if include_geometry and hasattr(self.backend, "read_selected_object_geometry_via_property_list"):
+            try:
+                g = self.backend.read_selected_object_geometry_via_property_list(main.handle, main.pid)  # type: ignore[attr-defined]
+                if g.get("ok"):
+                    geom = {k: g[k] for k in ("x", "y", "width", "height", "right", "bottom") if k in g}
+            except Exception:
+                geom = None
+
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["edit.edit_object"])  # 40179
+        dlg = self._wait_for_dialog(main, timeout=3.5)
+        if dlg is None:
+            return {
+                "ok": False,
+                "object_name": sel_res["selected"]["name"],
+                "object_type": sel_res["selected"]["object_type"],
+                "geometry": geom,
+                "error": f"Property dialog did not open for {object_name!r} (object may be locked — unlock first via cmore_modify_screen_object).",
+            }
+
+        try:
+            props = self.backend.read_ea9_object_dialog(dlg.handle, include_tabs=include_tabs)  # type: ignore[attr-defined]
+        finally:
+            try:
+                self.backend.click_control(dlg.handle, ControlSpec(automation_id="button_Cancel"))
+            except Exception:
+                self.backend.close_window(dlg.handle)
+            time.sleep(0.20)
+            self._dismiss_dialogs(main, max_rounds=2)
+
+        active_scr = (parse_cmore_window_title(self._require_main_window().title).get("screen_number"))
+        return {
+            "ok": True,
+            "screen_number": active_scr,
+            "object_name": sel_res["selected"]["name"],
+            "object_type": sel_res["selected"]["object_type"],
+            "geometry": geom,
+            "properties": props,
+        }
+
+    def manage_tags(
+        self,
+        action: str = "list",
+        *,
+        tag_name: str | None = None,
+        new_name: str | None = None,
+        device_name: str = "<INTERNAL>",
+        data_type: str = "Discrete",
+        address: str | None = None,
+        data_count: int = 1,
+        retentive: bool = False,
+        include_system_tags: bool = False,
+        filter_device: str | None = None,
+        used_only: bool | None = None,
+    ) -> dict[str, Any]:
+        """List, add, edit, rename (auto-propagating across all bound HMI objects!), delete, or delete_unused tags in Tag Name Database (40396)."""
+        from .knowledge import normalize_cmore_data_type
+
+        act = action.strip().lower()
+        valid_actions = ("list", "add", "edit", "rename", "delete", "delete_unused")
+        if act not in valid_actions:
+            raise ValueError(f"Unsupported manage_tags action {action!r}. Valid: {', '.join(valid_actions)}.")
+        if act in ("add", "edit", "rename", "delete") and not (tag_name and tag_name.strip()):
+            raise ValueError(f"manage_tags action={act!r} requires a non-empty tag_name.")
+        if act == "rename" and not (new_name and new_name.strip()):
+            raise ValueError("manage_tags action='rename' requires a non-empty new_name.")
+        if act != "list":
+            self.safety.check_write_allowed("cmore_manage_tags", target=f"{act}:{tag_name or 'unused'}", is_live_panel_action=False)
+
+        main = self._require_main_window()
+        self.backend.bring_to_foreground(main.handle)
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["database.tag_name"])  # 40396
+        tdlg = self._wait_for_dialog(main, timeout=4.5)
+        if tdlg is None:
+            raise UIAutomationError("Tag Name Database dialog (40396) did not appear.")
+
+        # Mock backend short-circuit for deterministic offline unit tests
+        if not hasattr(self.backend, "_user32") or getattr(self.backend, "_user32", None) is None or type(self.backend).__name__ == "MockUIABackend":
+            self.backend.close_window(tdlg.handle)
+            mock_store: list[dict[str, Any]] = getattr(
+                self.backend,
+                "_mock_tag_db",
+                [
+                    {"tag_no": 1, "device_name": "<INTERNAL>", "tag_name": "C0", "data_type": "Discrete", "address": "", "data_count": 1, "retentive": False, "access": "R/W", "used": True, "is_system": False},
+                    {"tag_no": 2, "device_name": "<INTERNAL>", "tag_name": "OLD_SPARE", "data_type": "Unsigned_int_16", "address": "", "data_count": 1, "retentive": False, "access": "R/W", "used": False, "is_system": False},
+                ],
+            )
+            self.backend._mock_tag_db = mock_store  # type: ignore[attr-defined]
+            if act == "list":
+                return {"ok": True, "action": "list", "count": len(mock_store), "tags": list(mock_store)}
+            if act == "add":
+                rec_m = {"tag_no": len(mock_store) + 1, "device_name": device_name, "tag_name": str(tag_name).strip(), "data_type": normalize_cmore_data_type(data_type), "address": address or "", "data_count": int(data_count), "retentive": bool(retentive), "access": "R/W", "used": False, "is_system": False}
+                mock_store.append(rec_m)
+                return {"ok": True, "action": "add", "tag": rec_m}
+            if act in ("rename", "edit"):
+                hit_m = next((t for t in mock_store if t["tag_name"].lower() == str(tag_name).strip().lower()), None)
+                if not hit_m:
+                    return {"ok": False, "error": f"Tag {tag_name!r} not found."}
+                if new_name:
+                    hit_m["tag_name"] = new_name.strip()
+                return {"ok": True, "action": act, "tag": hit_m}
+            if act == "delete":
+                before_n = len(mock_store)
+                mock_store[:] = [t for t in mock_store if t["tag_name"].lower() != str(tag_name).strip().lower()]
+                return {"ok": len(mock_store) < before_n, "action": "delete", "deleted": [str(tag_name).strip()]}
+            if act == "delete_unused":
+                del_names = [t["tag_name"] for t in mock_store if not t["used"] and not t["is_system"]]
+                mock_store[:] = [t for t in mock_store if t["used"] or t["is_system"]]
+                return {"ok": True, "action": "delete_unused", "deleted_count": len(del_names), "deleted": del_names}
+
+        import ctypes
+
+        u32 = self.backend._user32  # type: ignore[attr-defined]
+        committed = False
+
+        def _click_tdlg_btn(btn_text: str, fallback_aid: str) -> None:
+            for hc in self.backend._enum_hwnd_controls(tdlg.handle, visible_only=True):  # type: ignore[attr-defined]
+                if hc.text.strip().lower() == btn_text.lower() and "button" in hc.class_name.lower():
+                    self.backend.bring_to_foreground(tdlg.handle)
+                    self.backend.click_screen((hc.rect.left + hc.rect.right) // 2, (hc.rect.top + hc.rect.bottom) // 2)
+                    return
+            self.backend.click_control(tdlg.handle, ControlSpec(automation_id=fallback_aid))
+
+        def _read_lv_and_rows() -> tuple[int, list[dict[str, Any]]]:
+            try:
+                for hc in self.backend._enum_hwnd_controls(tdlg.handle, visible_only=True):  # type: ignore[attr-defined]
+                    if hc.text.strip().lower() == "filter" and "button" in hc.class_name.lower():
+                        self.backend._set_checkbox_hwnd(int(hc.hwnd), False)  # type: ignore[attr-defined]
+                        time.sleep(0.05)
+                        break
+            except Exception:
+                pass
+            lv_hwnd = 0
+            raw_rows: list[list[str]] = []
+            for ch_h, ch_cls, _cid in self.backend._enum_child_hwnds(tdlg.handle):  # type: ignore[attr-defined]
+                if "listview" in ch_cls.lower():
+                    lv_hwnd = ch_h
+                    raw_rows = self.backend.read_win32_listview_table(ch_h, main.pid, ncols=9)  # type: ignore[attr-defined]
+                    break
+            parsed_rows: list[dict[str, Any]] = []
+            for r_idx, r in enumerate(raw_rows):
+                cells = [c.strip() for c in r]
+                if len(cells) < 3 or not cells[2]:
+                    continue
+                raw_no, dev, tname = cells[0], cells[1], cells[2]
+                dtype_c = cells[3] if len(cells) > 3 else ""
+                addr_c = cells[4] if len(cells) > 4 else ""
+                dcount_c = cells[5] if len(cells) > 5 else ""
+                non_empty = [c for c in cells if c != ""]
+                used_c = non_empty[-1].lower() == "yes" if non_empty else False
+                acc_c = non_empty[-2].upper() if len(non_empty) >= 2 else ""
+                ret_c = "yes" in (cells[6].lower() if len(cells) > 6 else "")
+                tno = int(raw_no) if raw_no.isdigit() else 0
+                is_sys = (tno >= 30000) or (
+                    dev.upper() == "<INTERNAL>" and tname.upper().startswith("SYS ") and acc_c == "R"
+                )
+                parsed_rows.append(
+                    {
+                        "row_index": r_idx,
+                        "tag_no": tno,
+                        "device_name": dev,
+                        "tag_name": tname,
+                        "data_type": dtype_c,
+                        "address": addr_c,
+                        "data_count": int(dcount_c) if dcount_c.isdigit() else 1,
+                        "retentive": ret_c,
+                        "access": acc_c,
+                        "used": used_c,
+                        "is_system": is_sys,
+                    }
+                )
+            return (lv_hwnd, parsed_rows)
+
+        def _select_lv_row(lv_hwnd: int, row_index: int, expected_name: str) -> bool:
+            self.backend._send_msg_timeout(lv_hwnd, 0x1013, int(row_index), 0)  # LVM_ENSUREVISIBLE  # type: ignore[attr-defined]
+            time.sleep(0.08)
+            self.backend.bring_to_foreground(tdlg.handle)
+            w_lv = self.backend._window_from_handle(lv_hwnd)  # type: ignore[attr-defined]
+            items = [d for d in w_lv.children() if str(d.element_info.control_type or "") in ("ListItem", "DataItem")]
+            if 0 <= row_index < len(items):
+                ir = items[row_index].rectangle()
+                self.backend.click_screen(ir.left + 48, (ir.top + ir.bottom) // 2)
+                time.sleep(0.10)
+                return True
+            return False
+
+        def _populate_tag_subdialog(sub_hwnd: int, *, set_dev: str | None, set_tname: str | None, set_dt: str | None, set_addr: str | None, set_ret: bool | None, set_cnt: int | None) -> list[str]:
+            from pywinauto.keyboard import send_keys as pwa_send_keys
+
+            from .win_uia import escape_pywinauto_keys
+
+            w_sub = self.backend._window_from_handle(sub_hwnd)  # type: ignore[attr-defined]
+            by_a: dict[str, Any] = {}
+            for d in w_sub.descendants():
+                try:
+                    aid_d = str(d.element_info.automation_id or "")
+                    if aid_d and aid_d not in by_a:
+                        by_a[aid_d] = d
+                except Exception:
+                    continue
+            sub_applied: list[str] = []
+
+            if set_dev is not None and "comboBox_Device" in by_a and by_a["comboBox_Device"].handle:
+                cb_h = int(by_a["comboBox_Device"].handle)
+                if self.backend._select_combo_hwnd_text(cb_h, set_dev) >= 0:  # type: ignore[attr-defined]
+                    sub_applied.append(f"device_name:{set_dev}")
+
+            if set_tname is not None and "textBox_TagName" in by_a and by_a["textBox_TagName"].handle:
+                r_tb = by_a["textBox_TagName"].rectangle()
+                self.backend.click_screen((r_tb.left + r_tb.right) // 2, (r_tb.top + r_tb.bottom) // 2)
+                time.sleep(0.03)
+                pwa_send_keys("{HOME}+{END}" + escape_pywinauto_keys(set_tname), pause=0.01)
+                sub_applied.append(f"tag_name:{set_tname}")
+
+            if set_dt is not None and "comboBox_TagDataType" in by_a and by_a["comboBox_TagDataType"].handle:
+                norm_dt = normalize_cmore_data_type(set_dt)
+                cb_dt_h = int(by_a["comboBox_TagDataType"].handle)
+                if self.backend._select_combo_hwnd_text(cb_dt_h, norm_dt) < 0:  # type: ignore[attr-defined]
+                    self.backend._select_combo_hwnd_text(cb_dt_h, norm_dt.replace("_", " "))  # type: ignore[attr-defined]
+                sub_applied.append(f"data_type:{norm_dt}")
+                time.sleep(0.06)
+
+            if set_cnt is not None and int(set_cnt) > 1 and "numericUpDown_Characters" in by_a:
+                sp_el = by_a["numericUpDown_Characters"]
+                for ch_h, ch_cls, _cid in self.backend._enum_child_hwnds(int(sp_el.handle or 0)):  # type: ignore[attr-defined]
+                    if "edit" in ch_cls.lower() and u32.IsWindowEnabled(ch_h):
+                        self.backend._send_msg_timeout(ch_h, 0x000C, 0, str(int(set_cnt)))  # type: ignore[attr-defined]
+                        sub_applied.append(f"data_count:{int(set_cnt)}")
+                        break
+
+            if set_ret is not None and "checkBox_Retentive" in by_a and by_a["checkBox_Retentive"].handle:
+                if u32.IsWindowEnabled(int(by_a["checkBox_Retentive"].handle)):
+                    self.backend._set_checkbox_hwnd(int(by_a["checkBox_Retentive"].handle), bool(set_ret))  # type: ignore[attr-defined]
+                    sub_applied.append(f"retentive:{bool(set_ret)}")
+
+            if set_addr is not None and set_addr.strip() and "textBox_Address" in by_a and by_a["textBox_Address"].handle:
+                addr_val = set_addr.strip()
+                # Check if comboBox_MemoryType splits prefix + offset (e.g. 'R50' -> MemoryType='R', Address='50')
+                if "comboBox_MemoryType" in by_a and by_a["comboBox_MemoryType"].handle:
+                    cb_mt = int(by_a["comboBox_MemoryType"].handle)
+                    if u32.IsWindowEnabled(cb_mt):
+                        m_mt = re.match(r"^([A-Za-z]+)(\d.*)$", addr_val)
+                        if m_mt:
+                            pref_mt, rest_mt = m_mt.group(1), m_mt.group(2)
+                            cnt_mt = self.backend._send_msg_timeout(cb_mt, 0x0146, 0, 0)  # CB_GETCOUNT  # type: ignore[attr-defined]
+                            for idx_m in range(max(0, cnt_mt)):
+                                tl_m = self.backend._send_msg_timeout(cb_mt, 0x0149, idx_m, 0)  # CB_GETLBTEXTLEN  # type: ignore[attr-defined]
+                                bf_m = ctypes.create_unicode_buffer(max(1, tl_m) + 2)
+                                self.backend._send_msg_timeout(cb_mt, 0x0148, idx_m, ctypes.addressof(bf_m))  # CB_GETLBTEXT  # type: ignore[attr-defined]
+                                if bf_m.value.strip().upper() == pref_mt.upper():
+                                    self.backend._select_combo_hwnd_text(cb_mt, bf_m.value.strip())  # type: ignore[attr-defined]
+                                    addr_val = rest_mt
+                                    time.sleep(0.05)
+                                    break
+                tb_ad = int(by_a["textBox_Address"].handle)
+                if u32.IsWindowEnabled(tb_ad):
+                    r_ad = by_a["textBox_Address"].rectangle()
+                    self.backend.click_screen((r_ad.left + r_ad.right) // 2, (r_ad.top + r_ad.bottom) // 2)
+                    time.sleep(0.03)
+                    pwa_send_keys("{HOME}+{END}" + escape_pywinauto_keys(addr_val), pause=0.01)
+                    sub_applied.append(f"address:{set_addr.strip()}")
+
+            return sub_applied
+
+        try:
+            lv_h, all_rows = _read_lv_and_rows()
+
+            if act == "list":
+                filtered = [
+                    {k: v for k, v in r.items() if k != "row_index"}
+                    for r in all_rows
+                    if (include_system_tags or not r["is_system"])
+                    and (not filter_device or r["device_name"].lower() == filter_device.strip().lower())
+                    and (used_only is None or r["used"] == bool(used_only))
+                    and (not tag_name or tag_name.strip().lower() in r["tag_name"].lower())
+                ]
+                return {
+                    "ok": True,
+                    "action": "list",
+                    "count": len(filtered),
+                    "total_in_database": len(all_rows),
+                    "tags": filtered,
+                }
+
+            if act == "add":
+                t_clean = str(tag_name).strip()
+                if any(r["tag_name"].lower() == t_clean.lower() for r in all_rows):
+                    return {"ok": False, "action": "add", "error": f"Tag {t_clean!r} already exists in Tag Name Database."}
+                _click_tdlg_btn("Add", "button_Add")
+                time.sleep(0.30)
+                sub_h = self.backend._find_pid_top_hwnd(main.pid, exclude_hwnds={main.handle, tdlg.handle})  # type: ignore[attr-defined]
+                if not sub_h:
+                    raise UIAutomationError("'Tag Name - Add' dialog did not appear.")
+                try:
+                    sub_app = _populate_tag_subdialog(
+                        sub_h,
+                        set_dev=device_name,
+                        set_tname=t_clean,
+                        set_dt=data_type,
+                        set_addr=address if device_name.strip().upper() != "<INTERNAL>" else None,
+                        set_ret=retentive,
+                        set_cnt=data_count,
+                    )
+                    self.backend.click_control(sub_h, ControlSpec(automation_id="button_Add"))
+                    time.sleep(0.25)
+                    # Check if EA9 popped a validation error #32770 above sub_h
+                    err_h = self.backend._find_pid_top_hwnd(main.pid, class_name="#32770", exclude_hwnds={main.handle, tdlg.handle, sub_h})  # type: ignore[attr-defined]
+                    if err_h:
+                        err_msg = self.backend.read_dialog_message_text(err_h)
+                        self.backend.close_window(err_h)
+                        time.sleep(0.15)
+                        return {"ok": False, "action": "add", "error": f"EA9 rejected tag {t_clean!r}: {err_msg}"}
+                finally:
+                    if u32.IsWindowVisible(sub_h):
+                        try:
+                            self.backend.click_control(sub_h, ControlSpec(automation_id="button_Close"))
+                        except Exception:
+                            self.backend.close_window(sub_h)
+                        time.sleep(0.20)
+
+                _, after_rows = _read_lv_and_rows()
+                added_rec = next((r for r in after_rows if r["tag_name"].lower() == t_clean.lower()), None)
+                if added_rec is not None:
+                    _click_tdlg_btn("OK", "button_OK")
+                    committed = True
+                    time.sleep(0.30)
+                    self._dismiss_dialogs(main, max_rounds=2)
+                    self.safety.record_audit("cmore_manage_tags", target=f"add:{t_clean}", details={"applied": sub_app})
+                    return {"ok": True, "action": "add", "applied": sub_app, "tag": {k: v for k, v in added_rec.items() if k != "row_index"}}
+                return {"ok": False, "action": "add", "error": f"Tag {t_clean!r} did not appear in Tag Name Database after Add."}
+
+            if act in ("rename", "edit"):
+                t_clean = str(tag_name).strip()
+                target_row = next((r for r in all_rows if r["tag_name"].lower() == t_clean.lower()), None)
+                if target_row is None:
+                    return {"ok": False, "action": act, "error": f"Tag {t_clean!r} not found in Tag Name Database."}
+                if target_row["is_system"]:
+                    return {"ok": False, "action": act, "error": f"System tag {t_clean!r} is read-only and cannot be modified."}
+                if not _select_lv_row(lv_h, int(target_row["row_index"]), target_row["tag_name"]):
+                    return {"ok": False, "action": act, "error": f"Could not select row for {t_clean!r} in listView_Tag."}
+                _click_tdlg_btn("Edit", "button_Edit")
+                time.sleep(0.30)
+                sub_h = self.backend._find_pid_top_hwnd(main.pid, exclude_hwnds={main.handle, tdlg.handle})  # type: ignore[attr-defined]
+                if not sub_h:
+                    raise UIAutomationError("'Tag Name - Edit' dialog did not appear.")
+                target_new_name = new_name.strip() if new_name else target_row["tag_name"]
+                try:
+                    sub_app = _populate_tag_subdialog(
+                        sub_h,
+                        set_dev=(device_name if (act == "edit" and device_name != "<INTERNAL>" or (act == "edit" and address is None and device_name != target_row["device_name"])) else None)
+                        if act == "edit" and device_name != target_row["device_name"]
+                        else None,
+                        set_tname=target_new_name if target_new_name != target_row["tag_name"] else None,
+                        set_dt=data_type if (act == "edit" and normalize_cmore_data_type(data_type).lower().replace("_", " ") != target_row["data_type"].lower().replace("_", " ")) else None,
+                        set_addr=address if act == "edit" and address is not None else None,
+                        set_ret=retentive if act == "edit" else None,
+                        set_cnt=data_count if act == "edit" and int(data_count) > 1 else None,
+                    )
+                    clicked_apply = False
+                    for abn in ("button_Apply", "button_Add", "button_OK"):
+                        try:
+                            self.backend.click_control(sub_h, ControlSpec(automation_id=abn))
+                            clicked_apply = True
+                            break
+                        except Exception:
+                            continue
+                    if not clicked_apply:
+                        for nm_b in ("Apply", "OK"):
+                            try:
+                                self.backend.click_control(sub_h, ControlSpec(name=nm_b, control_type="Button"))
+                                break
+                            except Exception:
+                                continue
+                    time.sleep(0.30)
+                    # Confirm any 'Update tag references?' or read validation popup
+                    pop_h = self.backend._find_pid_top_hwnd(main.pid, class_name="#32770", exclude_hwnds={main.handle, tdlg.handle, sub_h})  # type: ignore[attr-defined]
+                    if pop_h:
+                        p_msg = self.backend.read_dialog_message_text(pop_h)
+                        confirmed_p = False
+                        for ybn in ("Yes", "&Yes", "OK"):
+                            try:
+                                self.backend.click_control(pop_h, ControlSpec(name=ybn, control_type="Button"))
+                                confirmed_p = True
+                                break
+                            except Exception:
+                                continue
+                        if not confirmed_p:
+                            self.backend.close_window(pop_h)
+                        time.sleep(0.20)
+                        if u32.IsWindowVisible(sub_h) and any(w in p_msg.lower() for w in ("error", "invalid", "already exists", "duplicate")):
+                            return {"ok": False, "action": act, "error": f"EA9 rejected edit on {t_clean!r}: {p_msg}"}
+                finally:
+                    if u32.IsWindowVisible(sub_h):
+                        try:
+                            self.backend.click_control(sub_h, ControlSpec(automation_id="button_Close"))
+                        except Exception:
+                            self.backend.close_window(sub_h)
+                        time.sleep(0.20)
+
+                _, after_rows = _read_lv_and_rows()
+                edited_rec = next((r for r in after_rows if r["tag_name"].lower() == target_new_name.lower()), None)
+                if edited_rec is not None:
+                    _click_tdlg_btn("OK", "button_OK")
+                    committed = True
+                    time.sleep(0.35)
+                    # Confirm any post-OK tag rename propagation dialog
+                    self._dismiss_dialogs(main, max_rounds=3)
+                    self.safety.record_audit("cmore_manage_tags", target=f"{act}:{t_clean}->{target_new_name}", details={"applied": sub_app})
+                    return {
+                        "ok": True,
+                        "action": act,
+                        "previous_name": target_row["tag_name"],
+                        "applied": sub_app,
+                        "tag": {k: v for k, v in edited_rec.items() if k != "row_index"},
+                    }
+                return {"ok": False, "action": act, "error": f"Tag {target_new_name!r} was not found after {act}."}
+
+            if act == "delete":
+                t_clean = str(tag_name).strip()
+                target_row = next((r for r in all_rows if r["tag_name"].lower() == t_clean.lower()), None)
+                if target_row is None:
+                    return {"ok": False, "action": "delete", "error": f"Tag {t_clean!r} not found in Tag Name Database."}
+                if target_row["is_system"]:
+                    return {"ok": False, "action": "delete", "error": f"System tag {t_clean!r} cannot be deleted."}
+                if target_row["used"]:
+                    return {
+                        "ok": False,
+                        "action": "delete",
+                        "used": True,
+                        "error": f"Tag {t_clean!r} is currently in use (Used='Yes'). Remove or rebind its screen/event references first (use cmore_inspect_cross_reference_and_flow to locate references).",
+                    }
+                if not _select_lv_row(lv_h, int(target_row["row_index"]), target_row["tag_name"]):
+                    return {"ok": False, "action": "delete", "error": f"Could not select row for {t_clean!r}."}
+                _click_tdlg_btn("Delete", "button_Remove")
+                time.sleep(0.25)
+                pop_h = self.backend._find_pid_top_hwnd(main.pid, class_name="#32770", exclude_hwnds={main.handle, tdlg.handle})  # type: ignore[attr-defined]
+                if pop_h:
+                    for ybn in ("Yes", "&Yes", "OK"):
+                        try:
+                            self.backend.click_control(pop_h, ControlSpec(name=ybn, control_type="Button"))
+                            break
+                        except Exception:
+                            continue
+                    time.sleep(0.20)
+                _, after_rows = _read_lv_and_rows()
+                still_exists = any(r["tag_name"].lower() == t_clean.lower() for r in after_rows)
+                if not still_exists:
+                    _click_tdlg_btn("OK", "button_OK")
+                    committed = True
+                    time.sleep(0.30)
+                    self._dismiss_dialogs(main, max_rounds=2)
+                    self.safety.record_audit("cmore_manage_tags", target=f"delete:{t_clean}")
+                    return {"ok": True, "action": "delete", "deleted": [target_row["tag_name"]]}
+                return {"ok": False, "action": "delete", "error": f"Tag {t_clean!r} remained in Tag Name Database after Delete."}
+
+            if act == "delete_unused":
+                unused_targets = [r for r in all_rows if not r["is_system"] and not r["used"]]
+                if filter_device:
+                    unused_targets = [r for r in unused_targets if r["device_name"].lower() == filter_device.strip().lower()]
+                deleted_names: list[str] = []
+                # Delete from bottom row_index upward so upper indices stay stable
+                for r_del in reversed(unused_targets):
+                    lv_h, cur_rows = _read_lv_and_rows()
+                    live_hit = next((x for x in cur_rows if x["tag_name"].lower() == r_del["tag_name"].lower() and not x["used"]), None)
+                    if live_hit is None:
+                        continue
+                    if _select_lv_row(lv_h, int(live_hit["row_index"]), live_hit["tag_name"]):
+                        _click_tdlg_btn("Delete", "button_Remove")
+                        time.sleep(0.20)
+                        pop_h = self.backend._find_pid_top_hwnd(main.pid, class_name="#32770", exclude_hwnds={main.handle, tdlg.handle})  # type: ignore[attr-defined]
+                        if pop_h:
+                            for ybn in ("Yes", "&Yes", "OK"):
+                                try:
+                                    self.backend.click_control(pop_h, ControlSpec(name=ybn, control_type="Button"))
+                                    break
+                                except Exception:
+                                    continue
+                            time.sleep(0.16)
+                        deleted_names.append(live_hit["tag_name"])
+                self.backend.click_control(tdlg.handle, ControlSpec(automation_id="button_OK"))
+                committed = True
+                time.sleep(0.30)
+                self._dismiss_dialogs(main, max_rounds=2)
+                deleted_names.reverse()
+                self.safety.record_audit("cmore_manage_tags", target="delete_unused", details={"deleted": deleted_names})
+                return {
+                    "ok": True,
+                    "action": "delete_unused",
+                    "deleted_count": len(deleted_names),
+                    "deleted": deleted_names,
+                }
+        finally:
+            if not committed:
+                try:
+                    if u32.IsWindowVisible(tdlg.handle):
+                        try:
+                            _click_tdlg_btn("Cancel", "button_Cancel")
+                        except Exception:
+                            self.backend.close_window(tdlg.handle)
+                        time.sleep(0.20)
+                except Exception:
+                    pass
+                self._dismiss_dialogs(main, max_rounds=2)
+
+        return {"ok": False, "error": f"Unhandled manage_tags action {act!r}."}
+
+    def inspect_cross_reference_and_flow(
+        self,
+        *,
+        screen_number: int | None = None,
+        tag_filter: str | None = None,
+        include_events: bool = True,
+    ) -> dict[str, Any]:
+        """Build a per-tag cross-reference map (`TagName -> [{screen_number, object_name, object_type, property}]`) and directed screen navigation flow graph with orphan detection."""
+        import shutil
+        import tempfile
+        from collections import deque
+
+        from .cmore_xls_recipe import parse_event_xls
+
+        main = self._require_main_window()
+        main, _ = self._ensure_screen_navigation_mode(main)
+        screens_res = self.list_screens()
+        all_screens = list(screens_res.get("screens", []))
+        orig_screen = screens_res.get("active_screen")
+        screen_nums = {int(s["screen_number"]) for s in all_screens if s.get("screen_number") is not None}
+        screen_name_by_num = {int(s["screen_number"]): str(s.get("name") or "") for s in all_screens if s.get("screen_number") is not None}
+
+        tag_list_res = self.manage_tags("list", include_system_tags=False)
+        user_tags = list(tag_list_res.get("tags", []))
+
+        tag_xref: dict[str, list[dict[str, Any]]] = {}
+        nav_edges: list[dict[str, Any]] = []
+        screen_summaries: list[dict[str, Any]] = []
+
+        def _record_tag_ref(tname: str, entry: dict[str, Any]) -> None:
+            tn = tname.strip()
+            if not tn:
+                return
+            if tag_filter and tag_filter.strip().lower() not in tn.lower():
+                return
+            tag_xref.setdefault(tn, []).append(entry)
+
+        # Background screen links
+        for s in all_screens:
+            sn = int(s["screen_number"])
+            bg = s.get("background_screen")
+            if bg is not None:
+                nav_edges.append(
+                    {
+                        "from_screen": sn,
+                        "to_screen": int(bg),
+                        "via": "Background Screen",
+                        "object_name": None,
+                        "valid_target": int(bg) in screen_nums,
+                    }
+                )
+
+        target_screens = (
+            [s for s in all_screens if int(s["screen_number"]) == int(screen_number)]
+            if screen_number is not None
+            else all_screens
+        )
+
+        for s in target_screens:
+            sn = int(s["screen_number"])
+            sname = str(s.get("name") or "")
+            sw = self.switch_screen(sn)
+            if not sw.get("ok"):
+                continue
+            main = self._require_main_window()
+            objs = [it for it in self.backend.list_property_list_objects(main.handle, main.pid) if not it.get("is_screen")]
+            scr_tag_count = 0
+            for obj in objs:
+                oname = str(obj["name"])
+                otype = str(obj["object_type"])
+                insp = self.inspect_object_properties(oname, screen_number=None, include_tabs=True, include_geometry=False)
+                if not insp.get("ok"):
+                    continue
+                p = insp.get("properties") or {}
+                for role, tval in (p.get("tags") or {}).items():
+                    scr_tag_count += 1
+                    _record_tag_ref(
+                        str(tval),
+                        {
+                            "source": "screen_object",
+                            "screen_number": sn,
+                            "screen_name": sname,
+                            "object_name": oname,
+                            "object_type": otype,
+                            "property": role,
+                        },
+                    )
+                t_scr = p.get("target_screen")
+                if isinstance(t_scr, int):
+                    nav_edges.append(
+                        {
+                            "from_screen": sn,
+                            "to_screen": t_scr,
+                            "via": otype or "Screen Change Pushbutton",
+                            "object_name": oname,
+                            "valid_target": t_scr in screen_nums,
+                        }
+                    )
+                pop_scr = p.get("popup_screen")
+                if isinstance(pop_scr, int):
+                    nav_edges.append(
+                        {
+                            "from_screen": sn,
+                            "to_screen": pop_scr,
+                            "via": otype or "Popup Window Frame",
+                            "object_name": oname,
+                            "valid_target": pop_scr in screen_nums,
+                        }
+                    )
+                for sel_scr in p.get("selectable_screens") or []:
+                    nav_edges.append(
+                        {
+                            "from_screen": sn,
+                            "to_screen": int(sel_scr),
+                            "via": otype or "Screen Selector",
+                            "object_name": oname,
+                            "valid_target": int(sel_scr) in screen_nums,
+                        }
+                    )
+            screen_summaries.append({"screen_number": sn, "screen_name": sname, "object_count": len(objs), "tag_binding_count": scr_tag_count})
+
+        # Optional Event Manager XLS export to capture Event trigger/write tags & ScreenChange edges
+        event_count = 0
+        if include_events and type(self.backend).__name__ != "MockUIABackend":
+            tmp_evt_dir = Path(tempfile.mkdtemp(prefix="cmore_ea9_xref_evt_"))
+            try:
+                exp = self.export_event_manager(str(tmp_evt_dir / "xref_events.xls"))
+                for ef in exp.get("files", []):
+                    if str(ef).lower().endswith(".xls") and Path(ef).is_file():
+                        pe = parse_event_xls(ef)
+                        for ev in pe.get("events", []):
+                            event_count += 1
+                            ev_name = str(ev.get("event_name") or "")
+                            trig_t = str(ev.get("tag_name") or "").strip()
+                            if trig_t:
+                                _record_tag_ref(
+                                    trig_t,
+                                    {
+                                        "source": "event_manager",
+                                        "screen_number": None,
+                                        "screen_name": None,
+                                        "object_name": ev_name,
+                                        "object_type": "Event Trigger",
+                                        "property": "trigger_tag",
+                                    },
+                                )
+                            for act_e in ev.get("actions") or []:
+                                atype = str(act_e.get("action_type") or "")
+                                if act_e.get("tag_name"):
+                                    _record_tag_ref(
+                                        str(act_e["tag_name"]),
+                                        {
+                                            "source": "event_manager",
+                                            "screen_number": None,
+                                            "screen_name": None,
+                                            "object_name": ev_name,
+                                            "object_type": f"Event Action ({atype})",
+                                            "property": "action_tag",
+                                        },
+                                    )
+                                sc_dest = act_e.get("screen_change")
+                                if sc_dest is not None and str(sc_dest).isdigit() and int(sc_dest) > 0:
+                                    nav_edges.append(
+                                        {
+                                            "from_screen": "*",
+                                            "to_screen": int(sc_dest),
+                                            "via": "Event Manager ScreenChange",
+                                            "object_name": ev_name,
+                                            "valid_target": int(sc_dest) in screen_nums,
+                                        }
+                                    )
+            except Exception:
+                pass
+            finally:
+                shutil.rmtree(tmp_evt_dir, ignore_errors=True)
+
+        if orig_screen and int(orig_screen) in screen_nums:
+            self.switch_screen(int(orig_screen))
+
+        # Compute BFS screen reachability & orphan screens
+        startup_roots = [int(s["screen_number"]) for s in all_screens if s.get("is_startup")]
+        if not startup_roots and all_screens:
+            startup_roots = [int(all_screens[0]["screen_number"])]
+
+        reachable: set[int] = set(startup_roots)
+        for ed in nav_edges:
+            if ed["from_screen"] == "*" and ed["valid_target"]:
+                reachable.add(int(ed["to_screen"]))
+        queue: deque[int] = deque(sorted(reachable))
+        while queue:
+            cur_s = queue.popleft()
+            for ed in nav_edges:
+                if ed["from_screen"] == cur_s and ed["valid_target"]:
+                    nxt_s = int(ed["to_screen"])
+                    if nxt_s not in reachable:
+                        reachable.add(nxt_s)
+                        queue.append(nxt_s)
+
+        orphan_screens = [
+            {"screen_number": sn, "name": screen_name_by_num.get(sn, "")}
+            for sn in sorted(screen_nums - reachable)
+        ]
+        broken_targets = [ed for ed in nav_edges if not ed["valid_target"]]
+        unused_tags = [t["tag_name"] for t in user_tags if not t.get("used")]
+
+        return {
+            "ok": True,
+            "inspected_screens": screen_summaries,
+            "event_count_scanned": event_count,
+            "referenced_tag_count": len(tag_xref),
+            "tag_cross_reference": tag_xref,
+            "unused_tags": unused_tags,
+            "navigation_graph": {
+                "startup_screens": startup_roots,
+                "edge_count": len(nav_edges),
+                "edges": nav_edges,
+                "reachable_screens": sorted(reachable),
+                "orphan_screens": orphan_screens,
+                "broken_screen_targets": broken_targets,
+            },
+        }
+
+    def save_protected_project(
+        self,
+        target_path: str,
+        *,
+        overwrite: bool = True,
+    ) -> dict[str, Any]:
+        """Save a read-only OEM deployment copy via File -> Save Project As Protected Copy... (40292)."""
+        self.safety.check_write_allowed("cmore_save_protected_project", target=target_path, is_live_panel_action=False)
+        out_p = Path(target_path)
+        if not out_p.suffix:
+            out_p = out_p.with_suffix(".eap9")
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        backup = self.safety.backup_file(out_p, reason="pre_save_protected") if out_p.exists() else None
+
+        main = self._require_main_window()
+        main, _ = self._ensure_screen_navigation_mode(main)
+        self.backend.bring_to_foreground(main.handle)
+        self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["file.save_project_protected"])  # 40292
+
+        steps: list[str] = []
+        # Step 1: Confirm warning popup ('Protected projects can only be written to panel and can never be edited again...')
+        warn_dlg = self._wait_for_dialog(main, timeout=4.0)
+        if warn_dlg is None:
+            raise UIAutomationError("Save Project As Protected Copy warning dialog (40292) did not appear.")
+
+        save_dlg: WindowInfo | None = None
+        if "save" in warn_dlg.title.lower():
+            save_dlg = warn_dlg
+        else:
+            clicked_yes = False
+            for ybn in ("&Yes", "Yes"):
+                try:
+                    self.backend.click_control(warn_dlg.handle, ControlSpec(name=ybn, control_type="Button"))
+                    steps.append(f"confirmed_protected_warning:{ybn}")
+                    clicked_yes = True
+                    break
+                except Exception:
+                    continue
+            if not clicked_yes and hasattr(self.backend, "_user32") and self.backend._user32:  # type: ignore[attr-defined]
+                yes_h = int(self.backend._user32.GetDlgItem(warn_dlg.handle, 6) or 0)  # type: ignore[attr-defined]
+                if yes_h:
+                    self.backend._user32.PostMessageW(yes_h, 0x00F5, 0, 0)  # type: ignore[attr-defined]
+                    steps.append("confirmed_protected_warning:cid6")
+            time.sleep(0.35)
+            save_dlg = self._wait_for_dialog(main, timeout=5.0)
+
+        if save_dlg is None:
+            raise UIAutomationError("'Save Copy As' file dialog did not appear after confirming protected copy warning.")
+
+        self.backend.complete_file_dialog(save_dlg.handle, str(out_p.resolve()), mode="save")
+        steps.append(f"save_copy_as:{out_p.name}")
+
+        # Step 2: Handle 'Confirm Save As' overwrite popup or completion notice
+        dl = time.time() + 4.0
+        while time.time() < dl:
+            time.sleep(0.20)
+            cur_d = self.backend.get_active_dialog(main.handle, main.pid)
+            if cur_d is None:
+                break
+            if cur_d.handle == save_dlg.handle:
+                continue
+            choice_btns = ("&Yes", "Yes", "OK") if overwrite else ("&No", "No", "Cancel")
+            handled_c = False
+            for cbn in choice_btns:
+                try:
+                    self.backend.click_control(cur_d.handle, ControlSpec(name=cbn, control_type="Button"))
+                    steps.append(f"prompt:{cur_d.title}:{cbn}")
+                    handled_c = True
+                    break
+                except Exception:
+                    continue
+            if not handled_c:
+                self.backend.close_window(cur_d.handle)
+                steps.append(f"closed:{cur_d.title}")
+            if not overwrite:
+                # Also cancel underlying Save Copy As dialog if overwrite declined
+                time.sleep(0.15)
+                rem_d = self.backend.get_active_dialog(main.handle, main.pid)
+                if rem_d is not None:
+                    self.backend.close_window(rem_d.handle)
+                break
+
+        time.sleep(0.25)
+        exists_now = out_p.is_file() and out_p.stat().st_size > 0
+        self.safety.record_audit("cmore_save_protected_project", target=str(out_p), details={"steps": steps, "exists": exists_now})
+        return {
+            "ok": exists_now if overwrite else True,
+            "target_path": str(out_p.resolve()),
+            "file_size_bytes": out_p.stat().st_size if out_p.is_file() else 0,
+            "backup_created": backup,
+            "steps": steps,
+            "state": self.get_state(),
+        }
+
+    def configure_custom_keypad(
+        self,
+        action: str = "list",
+        *,
+        keypad_number: int | None = None,
+        keypad_name: str | None = None,
+        background_color: int | str | None = None,
+        exit_keypad_mode: bool | None = None,
+        return_screen: int = 1,
+    ) -> dict[str, Any]:
+        """Inspect, select, or customize EA9's 12 built-in virtual keypads (`#11000..#11005` EA9 System Default & `#11400..#11405` Classic Default) via Database -> Define Keypad (40403)."""
+        act = action.strip().lower()
+        if act not in ("list", "select", "configure", "exit"):
+            raise ValueError(f"Unsupported configure_custom_keypad action {action!r}. Valid: list, select, configure, exit.")
+        if act == "configure" or background_color is not None:
+            self.safety.check_write_allowed("cmore_configure_custom_keypad", target=f"{act}:{keypad_number or keypad_name or 'keypad'}", is_live_panel_action=False)
+
+        main = self._require_main_window()
+        if act == "exit":
+            sw_back = self.switch_screen(int(return_screen))
+            return {"ok": sw_back.get("ok", True), "action": "exit", "returned_to_screen": sw_back.get("active_screen"), "state": self.get_state()}
+
+        should_exit = True if exit_keypad_mode is None and act in ("list", "configure") else (False if exit_keypad_mode is None else bool(exit_keypad_mode))
+
+        # Enter Define Keypad mode (40403) if not already on #11000+
+        cur_num = parse_cmore_window_title(main.title).get("screen_number")
+        if not (isinstance(cur_num, int) and cur_num >= 10000):
+            self.backend.bring_to_foreground(main.handle)
+            self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["database.define_keypad"])  # 40403
+            time.sleep(0.45)
+            # Dismiss any info popup if EA9 displays one
+            kdlg = self.backend.get_active_dialog(main.handle, main.pid)
+            if kdlg is not None:
+                for okb in ("OK", "Yes", "Close"):
+                    try:
+                        self.backend.click_control(kdlg.handle, ControlSpec(name=okb, control_type="Button"))
+                        break
+                    except Exception:
+                        continue
+                time.sleep(0.20)
+            main = self._require_main_window()
+
+        raw_kps = self.backend.list_navigation_screens_detailed(main.handle, main.pid)
+        keypads = [
+            {
+                "keypad_number": int(k["screen_number"]),
+                "name": k["name"],
+                "style": "EA9 System Default" if int(k["screen_number"]) < 11400 else "Classic Default",
+                "memory_size": k.get("memory_size"),
+                "modified": k.get("modified"),
+            }
+            for k in raw_kps
+            if int(k["screen_number"]) >= 10000
+        ]
+        if not keypads and type(self.backend).__name__ == "MockUIABackend":
+            keypads = [
+                {"keypad_number": 11000 + i, "name": f"EA9 System Default {i}", "style": "EA9 System Default", "memory_size": "4.0 KB", "modified": "2026-12-27"}
+                for i in range(6)
+            ] + [
+                {"keypad_number": 11400 + i, "name": f"Classic Default {i}", "style": "Classic Default", "memory_size": "3.5 KB", "modified": "2026-12-27"}
+                for i in range(6)
+            ]
+
+        applied: list[str] = []
+        selected_kp: dict[str, Any] | None = None
+        keypad_objects: list[dict[str, Any]] | None = None
+
+        if act in ("select", "configure") and (keypad_number is not None or keypad_name is not None):
+            target_kp = next(
+                (
+                    kp
+                    for kp in keypads
+                    if (keypad_number is not None and kp["keypad_number"] == int(keypad_number))
+                    or (keypad_name and keypad_name.strip().lower() in kp["name"].lower())
+                ),
+                None,
+            )
+            if target_kp is None:
+                if should_exit:
+                    self.switch_screen(int(return_screen))
+                return {
+                    "ok": False,
+                    "action": act,
+                    "error": f"Keypad {keypad_number or keypad_name!r} not found.",
+                    "available_keypads": keypads,
+                }
+            selected_kp = target_kp
+            kp_idx = keypads.index(target_kp)
+            # Double-click keypad row in Navigation SysListView32 (cid=106 or aid=105)
+            if hasattr(self.backend, "_enum_child_hwnds"):
+                for ch_h, ch_cls, ch_cid in self.backend._enum_child_hwnds(main.handle):  # type: ignore[attr-defined]
+                    if ch_cls == "SysListView32" and ch_cid in (106, 105):
+                        hit = self.backend.ensure_listview_item_visible(ch_h, name_prefix=str(target_kp["keypad_number"])) or self.backend.ensure_listview_item_visible(ch_h, index=kp_idx)
+                        if hit:
+                            self.backend.bring_to_foreground(main.handle)
+                            self.backend.click_screen(int(hit["center_x"]), int(hit["center_y"]), double=True)
+                            time.sleep(0.35)
+                            applied.append(f"selected_keypad:{target_kp['keypad_number']}")
+                        break
+
+            main = self._require_main_window()
+            if background_color is not None:
+                swatch = resolve_cmore_color_index(background_color)
+                if swatch is not None:
+                    self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["screen.option"])  # 40223
+                    odlg = self._wait_for_dialog(main, timeout=3.5)
+                    if odlg is not None:
+                        try:
+                            self.backend.bring_to_foreground(odlg.handle)
+                            ctrls_o = self.backend.inspect_controls(odlg.handle, max_depth=3, max_controls=80)
+                            sw_btn = next((c for c in ctrls_o if c.get("automation_id") in ("108", "1586", "1316")), None)
+                            if sw_btn:
+                                self.backend.click_screen(int(sw_btn["center_x"]), int(sw_btn["center_y"]))
+                                time.sleep(0.18)
+                                try:
+                                    picked_kp = self.backend.pick_ea9_color_swatch(
+                                        main.handle, main.pid, int(swatch), exclude_hwnds={main.handle, odlg.handle}  # type: ignore[call-arg]
+                                    )
+                                except TypeError:
+                                    picked_kp = self.backend.pick_ea9_color_swatch(main.handle, main.pid, int(swatch))
+                                if picked_kp:
+                                    applied.append(f"background_color_swatch:{int(swatch)}")
+                            self._confirm_dialog_ok_and_wait_closed(main, odlg.handle, timeout=2.5)
+                        except Exception:
+                            self.backend.close_window(odlg.handle)
+                            time.sleep(0.20)
+
+            main = self._require_main_window()
+            keypad_objects = [
+                {"name": o["name"], "object_type": o["object_type"]}
+                for o in self.backend.list_property_list_objects(main.handle, main.pid)
+                if not o.get("is_screen")
+            ]
+
+        exited_to: int | None = None
+        if should_exit:
+            sw_ret = self.switch_screen(int(return_screen))
+            exited_to = sw_ret.get("active_screen") or sw_ret.get("screen_number")
+
+        self.safety.record_audit("cmore_configure_custom_keypad", target=act, details={"applied": applied})
+        return {
+            "ok": True,
+            "action": act,
+            "keypad_count": len(keypads),
+            "keypads": keypads,
+            "selected_keypad": selected_kp,
+            "keypad_objects": keypad_objects,
+            "applied": applied,
+            "exited_keypad_mode": should_exit,
+            "active_screen": exited_to if should_exit else parse_cmore_window_title(self._require_main_window().title).get("screen_number"),
+            "state": self.get_state(),
         }

@@ -1,34 +1,92 @@
 ================================================================================
 C-MORE PROGRAMMING SOFTWARE VER 6.8 (EA9 SERIES) MCP SERVER (WINDOWS 11)
-INSTALLER V2.3 -- REVISION NOTES HISTORY & SHA-256 HASHES
+INSTALLER V2.4 -- REVISION NOTES HISTORY & SHA-256 HASHES
 ================================================================================
 Release Date      : 2026-12-27
-Current Version   : V2.3 (Package v2.3.0 -- 85 Tools, 4 Resources, 3 Prompts)
-Installer File    : C-more-6.8-EA9-MCP-InstallerV2.3.cmd
+Current Version   : V2.4 (Package v2.4.0 -- 91 Tools, 4 Resources, 3 Prompts)
+Installer File    : C-more-6.8-EA9-MCP-InstallerV2.4.cmd
 Privilege Model   : Standard User (Medium Integrity / Zero UAC Elevation Required)
 Target Platform   : Windows 11 (64-bit) + AutomationDirect C-more Ver 6.8 (EA9)
 Coexistence       : Installs to %LOCALAPPDATA%\C-more-EA9-Programmer-MCP as
                     'cmore-ea9-programmer' (HTTP port 8767) alongside EA7 & BRX
 ================================================================================
 
-CURRENT RELEASE (V2.3) SHA-256 CHECKSUMS
+CURRENT RELEASE (V2.4) SHA-256 CHECKSUMS
 ----------------------------------------
-cfb6ee3d71f056e25826bcf2c5a23d6df407c0c06a7b0e6c9d55f0347bec8b5a  C-more-6.8-EA9-MCP-InstallerV2.3.cmd
-  File Size                  : 293,118 bytes
-  Embedded Payload SHA-256   : 82c0246d5aed81306e87c8838b32f577ddca76d7b3e51a622a60eecbc4a6a309
-  Embedded Payload Size      : 212,543 bytes (27 bundled files)
+6a9cf32f0274d40312e8e1a073f46fc0c95d0412839cdb67de414621c2d3bf40  C-more-6.8-EA9-MCP-InstallerV2.4.cmd
+  File Size                  : 341,708 bytes
+  Embedded Payload SHA-256   : a7d551867ae4c235223fe79120766074051f5a1652422721147f2e7f1f330ec8
+  Embedded Payload Size      : 248,051 bytes (27 bundled files)
 
 Windows PowerShell Verification Command:
-  Get-FileHash .\C-more-6.8-EA9-MCP-InstallerV2.3.cmd -Algorithm SHA256
+  Get-FileHash .\C-more-6.8-EA9-MCP-InstallerV2.4.cmd -Algorithm SHA256
 
 Packaging Note (V1.0+):
   No separate .zip archive is generated because the single-file self-extracting
-  installer (C-more-6.8-EA9-MCP-InstallerV2.3.cmd) already embeds and SHA-256
+  installer (C-more-6.8-EA9-MCP-InstallerV2.4.cmd) already embeds and SHA-256
   verifies the complete archive automatically before launching SmartInstaller.ps1.
 
 ================================================================================
-COMPLETE REVISION HISTORY (V1.0 -> V2.3)
+COMPLETE REVISION HISTORY (V1.0 -> V2.4)
 ================================================================================
+
+--------------------------------------------------------------------------------
+VERSION 2.4 (2026-12-27) -- 6 New Zero-Touch Tools (91 Total) & L5K/L5X Bridge
+--------------------------------------------------------------------------------
+File Names & SHA-256 Hashes:
+  * C-more-6.8-EA9-MCP-InstallerV2.4.cmd (341,708 bytes)
+      SHA-256          : 6a9cf32f0274d40312e8e1a073f46fc0c95d0412839cdb67de414621c2d3bf40
+      Embedded Payload : a7d551867ae4c235223fe79120766074051f5a1652422721147f2e7f1f330ec8
+  * C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt
+  * Standalone .zip    : Not generated (single-file .cmd only)
+
+New Tools, Enhancements & Zero-Touch Hardening in V2.4 (91 Tools Verified Live):
+  1. 6 New Zero-Touch Tools (85 -> 91 Tools):
+     - cmore_inspect_object_properties: Non-mutating readback of any existing
+       HMI object's dialog (40179) across General/Pen/Screen/Move/Rotation/
+       Option/Password tabs (bound PLC tag dict, action mode, target/popup
+       screen, selectable_screens, trend_pens, captions, spinners, checkboxes,
+       radios, password_groups, and 1px geometry) with clean Cancel dismissal.
+     - cmore_manage_tags: Live Tag Name Database (40396) CRUD (list, add, edit,
+       rename -- auto-propagating renames across all bound HMI objects! --
+       delete, and delete_unused) with <2s Win32 child-HWND button dispatch.
+     - cmore_inspect_cross_reference_and_flow: Per-tag cross-reference map
+       (TagName -> [{source, screen_number, object_name, object_type, property}]
+       across screen objects + Event Manager XLS) and directed screen
+       navigation graph with BFS reachable_screens & orphan_screens detection.
+     - cmore_save_protected_project: Automates File -> Save Project As
+       Protected Copy... (40292) warning confirmation + Save Copy As +
+       Confirm Save As overwrite handling with automatic safety backup.
+     - cmore_configure_custom_keypad: Automates Database -> Define Keypad
+       (40403) to list, select, inspect, or customize EA9's 12 virtual keypads
+       (#11000..#11005 EA9 System Default & #11400..#11405 Classic Default)
+       and return cleanly to standard HMI screen navigation mode.
+     - cmore_convert_l5k_tags: Offline Rockwell Studio 5000 / RSLogix 5000
+       (.L5K, .L5X XML, Tag CSV) & Micro800 CCW CSV converter bridge for
+       Protocols 409 (Control/CompactLogix), 415 (Micro800 Ethernet), and
+       413 (Micro800 Serial), expanding custom DATATYPE UDTs, StringFamily
+       strings, TIMER/COUNTER/CONTROL/PID, 1D arrays, ALIAS, and Program tags.
+  2. Extended Widget Dialogs, Dual-Ethernet Port 2 & Simulator Keypad/Alarm:
+     - Extended cmore_place_objects_batch & cmore_modify_screen_object (+36
+       HmiObjectPlacementInput fields) for Analog Meter (scale + Alarm Band),
+       Bar/Circle Meter (bar_color), Slider, Numeric Entry (entry_min/max,
+       prefix, suffix/units, header_label), Radio Button, Step Switch,
+       Tri-State Switch, Thumbwheel (digits, rollover), Screen Selector
+       (screens, select_all_screens, selector_type), Key Button, Multi-State
+       Bitmap, Animation Bitmap (x_tag/y_tag/rotation_tag), Frame, and Set
+       Language (language_slot).
+     - Added Dual-Ethernet Port 2 (EA-ECOM) IP/Subnet/DHCP automation to
+       cmore_configure_panel_network (ethernet_port=2, port2_use_dhcp,
+       port2_ip_address, port2_subnet_mask) for EA9-T10WCL/T12CL/T15CL.
+     - Added action='enter_password' (relative touch keypad PIN entry on
+       EA-Run.exe 'Enter Security Code') & action='ack_alarm' to
+       cmore_simulator_control.
+  3. HiDPI & WinForms Zero-Touch Dialog Fixes:
+     - Fixed digits-only uiNumericTextBox_Static PIN entry ({HOME}+{END}<pin>
+       {TAB}) in cmore_configure_passwords so trailing PIN digits are preserved.
+     - Replaced click+{SPACE} on HWND-backed TextBoxes with pure WM_SETTEXT +
+       EN_CHANGE (0x0300) and replaced Screen Selector button_DeleteAll with
+       crash-safe one-by-one button_Delete pruning.
 
 --------------------------------------------------------------------------------
 VERSION 2.3 (2026-12-27) -- 100% Zero-Touch 85/85 Live Verification Hardening

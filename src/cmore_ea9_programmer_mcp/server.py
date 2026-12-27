@@ -23,6 +23,7 @@ from .cmore_csv import (
     validate_tags,
 )
 from .cmore_xls_recipe import (
+    convert_l5k_tags_to_cmore,
     convert_plc_tags_to_cmore,
     generate_address_book_xls,
     generate_event_xls,
@@ -58,23 +59,23 @@ logging.basicConfig(
 logger = logging.getLogger("cmore_ea9_programmer_mcp")
 
 SERVER_INSTRUCTIONS = """
-You are connected to the C-more Programming Software Ver 6.8 (EA9 Series Panels) MCP Server V2.3 on Windows 11 (85 tools, 4 resources, 3 prompts).
+You are connected to the C-more Programming Software Ver 6.8 (EA9 Series Panels) MCP Server V2.4 on Windows 11 (91 tools, 4 resources, 3 prompts).
 
 Core Workflows & Architecture (Verified on C-more_EA9_V6 / EA-PGM.exe Ver 6.81.0.0 & EA-Run.exe):
-1. INSPECT, CREATE & CLOSE PROJECTS ATOMICALLY:
+1. INSPECT, CREATE, PROTECT & CLOSE PROJECTS ATOMICALLY:
    - Call `cmore_discover_environment` and `cmore_get_state` first.
-   - Use `cmore_create_project` to create a brand-new `.eap9` project from scratch, `cmore_configure_panel_manager` for DEV001/panel settings, `cmore_manage_plc_devices` for multi-PLC Ethernet/Serial devices (`DEV002+`), `cmore_configure_panel_network` for Ethernet IP/Web/FTP/SMTP/Remote Access, `cmore_configure_passwords` for Password Groups 1..8, `cmore_configure_languages` for Languages 1..9, `cmore_configure_clock_and_protection` for Clock Source/Alarm Log Protection/Auto-Save, and `cmore_close_project` for zero-touch project close or IDE exit.
-2. HYBRID CSV + BIFF8 `.XLS` + UTF-16 RECIPE WORKFLOW:
-   - Tag Name Database uses 9-column CSV (`cmore_generate_tag_csv`, `cmore_validate_tags`, `cmore_import_tag_database`, `cmore_export_tag_database` with `with_unused=True` by default). DataType names are normalized case-insensitively (e.g. `FLOAT_PT_32`/`REAL` -> `Floating_PT_32`, `BOOL` -> `Discrete`).
+   - Use `cmore_create_project` to create a brand-new `.eap9` project from scratch, `cmore_configure_panel_manager` for DEV001/panel settings, `cmore_manage_plc_devices` for multi-PLC Ethernet/Serial devices (`DEV002+`), `cmore_configure_panel_network` for Port 1 & Dual-Ethernet Port 2 (`EA-ECOM`)/Web/FTP/SMTP/Remote Access, `cmore_configure_passwords` for Password Groups 1..8, `cmore_configure_languages` for Languages 1..9, `cmore_configure_clock_and_protection` for Clock Source/Alarm Log Protection/Auto-Save, `cmore_configure_custom_keypad` for EA9's 12 virtual keypads (`#11000..#11405`), `cmore_save_protected_project` for OEM read-only copies, and `cmore_close_project` for zero-touch project close or IDE exit.
+2. HYBRID CSV + BIFF8 `.XLS` + UTF-16 RECIPE + IN-PLACE TAG CRUD WORKFLOW:
+   - Tag Name Database supports both bulk 9-column CSV (`cmore_generate_tag_csv`, `cmore_validate_tags`, `cmore_import_tag_database`, `cmore_export_tag_database`) AND live in-place CRUD via `cmore_manage_tags` (`list`, `add`, `edit`, `rename` — auto-updating every bound HMI object across all screens — `delete`, `delete_unused`).
    - Event Manager, Message Database, Address Book, and Language Edit in EA9 v6.8 require binary BIFF8 `.XLS` workbooks! Use `cmore_generate_event_xls` + `cmore_import_event_manager`, `cmore_generate_message_xls` + `cmore_import_message_database`, `cmore_generate_address_book_xls` + `cmore_import_address_book`, and `cmore_export_language_edit` + `cmore_update_language_xls` + `cmore_import_language_edit`.
    - Recipe Sheets use UTF-16LE tab-delimited `!Tag:Type` `.csv` files (`cmore_generate_recipe_csv`, `cmore_import_recipe_sheet`, `cmore_export_recipe_sheet`, `cmore_manage_recipe_sheets`).
-   - PLC-TO-HMI BRIDGES: Use `cmore_convert_domore_tags` (`2510` Built-in or `2511` Symbolic) or `cmore_convert_plc_tags` (CLICK native `113`/`107` or 1-origin Modbus `211`/`200`, Productivity `212`, Modbus).
-3. SCREEN INVENTORY, MULTI-TAB COMPLEX OBJECTS, GEOMETRY AUDIT & ALIGNMENT:
-   - Use `cmore_list_screens` (7-column table), `cmore_manage_screen` (`new` with explicit `screen_number` & `description`, `duplicate`/`delete`/`copy`/`paste`), `cmore_list_screen_objects`, `cmore_inspect_screen_objects` (1px geometry readback + overlap detection), `cmore_modify_screen_object` (partial `x`/`y` move or `width`/`height` resize, edit, lock/hide, z-order), `cmore_arrange_screen_objects` (align, distribute, group, `copy_to_screen`), and `cmore_manage_libraries` (`sound`/`graphic`/`object`/`screen`).
-   - `cmore_place_objects_batch` supports all 53 EA9 HMI objects including `Calendar`, multi-tag widgets (`Indicator Button`, `Bitmap Button`, `Valve Indicator`, `Switch`, `Increment/Decrement Value`, `PID Faceplate`, `Text Entry`), `Static Bitmap` (`image_path`), `Multi-State Text Indicator` (`states`), `Line Trend Graph` (`pens` + `log_data`), `visibility_tag`, and `password_groups`.
+   - PLC-TO-HMI BRIDGES: Use `cmore_convert_domore_tags` (`2510` Built-in or `2511` Symbolic), `cmore_convert_plc_tags` (CLICK native `113`/`107` or 1-origin Modbus `211`/`200`, Productivity `212`, Modbus), or `cmore_convert_l5k_tags` (Rockwell ControlLogix/CompactLogix `.L5K`/`.L5X`/Tag CSV `409` & Micro800 `415`/`413`).
+3. SCREEN INVENTORY, DEEP OBJECT PROPERTY READBACK, CROSS-REFERENCE & ALIGNMENT:
+   - Use `cmore_list_screens` (7-column table), `cmore_manage_screen` (`new` with explicit `screen_number` & `description`, `duplicate`/`delete`/`copy`/`paste`), `cmore_list_screen_objects`, `cmore_inspect_screen_objects` (1px geometry readback + overlap detection), `cmore_inspect_object_properties` (read-only dialog inspection of bound PLC tags, modes, target screens, captions, pens, and password groups), `cmore_inspect_cross_reference_and_flow` (per-tag cross-reference map + directed screen navigation graph & orphan detection), `cmore_modify_screen_object`, `cmore_arrange_screen_objects`, and `cmore_manage_libraries`.
+   - `cmore_place_objects_batch` configures all 53 EA9 HMI objects zero-touch including `Analog Meter` (ranges + alarm bands), `Bar/Circle Meter`, `Slider`, `Numeric Entry` (`entry_min`/`entry_max`/`prefix`/`suffix`), `Radio Button`, `Step Switch`, `Tri-State Switch`, `Thumbwheel`, `Screen Selector` (`screens`), `Key Button` (`key_text`/`control_key`), `Multi-State Bitmap`, `Animation Bitmap` (`x_tag`/`y_tag`/`rotation_tag`), `Line Trend Graph` (`pens` + `log_data`), `visibility_tag`, and `password_groups`.
 4. INTERACTIVE `EA-Run.exe` SIMULATOR, PROJECT AUDIT & LIVE PANEL SAFETY:
-   - Launch `EA-Run.exe` with `cmore_launch_simulator` (auto-tiles display & control windows), drive via `cmore_simulator_control`, and capture the `EA9-Run` HMI canvas with `cmore_screenshot(target='simulator')` (or `'simulator_tags'` for the Simulation Tag List).
-   - Audit project health with `cmore_audit_project`, `cmore_get_project_diagnostics`, `cmore_configure_data_logging`, and `cmore_inspect_data_logging`.
+   - Launch `EA-Run.exe` with `cmore_launch_simulator` (auto-tiles display & control windows), drive via `cmore_simulator_control` (`status`, `get_tags`, `set_tag`, `switch_screen`, `enter_password` on `Enter Security Code` keypad, `ack_alarm`, `tap`, `stop`), and capture screenshots with `cmore_screenshot(target='simulator' | 'simulator_tags')`.
+   - Audit project health with `cmore_audit_project`, `cmore_inspect_cross_reference_and_flow`, `cmore_get_project_diagnostics`, `cmore_configure_data_logging`, and `cmore_inspect_data_logging`.
    - Live physical panel state-changing actions (`cmore_transfer_to_panel`, `cmore_read_from_panel`, state-changing `cmore_panel_command`) require `confirm_live_panel=True` (`panel.information` is read-only).
 """.strip()
 
@@ -276,6 +277,42 @@ class HmiObjectPlacementInput(_FlexItemModel):
     )
     visibility_value: int | str | None = Field(default=None, description="Comparison value when visibility_tag uses numeric comparison.")
     password_groups: list[int] | None = Field(default=None, description="Password-tab allowed group numbers (1..8).")
+    language_slot: int | None = Field(default=None, description="Alias for 'language_number' (1..9) on 'Set Language' button.")
+    header_label: str | None = Field(default=None, description="Optional top/bottom Label groupbox caption for Meters, Sliders, Numeric Entry, Switches, and Thumbwheel.")
+    description: str | None = Field(default=None, description="Optional object description text stored in EA9 object dialog.")
+    entry_min: int | float | None = Field(default=None, description="Minimum allowed entry/range value for 'Numeric Entry', 'Slider', 'Analog Meter', or 'Bar/Circle Meter'.")
+    entry_max: int | float | None = Field(default=None, description="Maximum allowed entry/range value for 'Numeric Entry', 'Slider', 'Analog Meter', or 'Bar/Circle Meter'.")
+    prefix: str | None = Field(default=None, description="Display prefix string on 'Numeric Entry' / 'Numeric Display' (e.g. '$').")
+    suffix: str | None = Field(default=None, description="Engineering units / display suffix string on 'Numeric Entry' / 'Numeric Display' (e.g. ' RPM', ' PSI').")
+    units: str | None = Field(default=None, description="Alias for 'suffix' engineering units on Numeric widgets.")
+    major_divisions: int | None = Field(default=None, description="Major scale tick count for 'Analog Meter', 'Bar/Circle Meter', or 'Slider'.")
+    minor_divisions: int | None = Field(default=None, description="Minor scale tick count for 'Analog Meter', 'Bar/Circle Meter', or 'Slider'.")
+    show_digital_display: bool | None = Field(default=None, description="Enable digital numeric readout on 'Analog Meter', 'Bar/Circle Meter', or 'Slider'.")
+    bar_color: int | str | None = Field(default=None, description="Bar foreground color swatch, '#RRGGBB', or name for 'Bar/Circle Meter'.")
+    needle_color: int | str | None = Field(default=None, description="Needle color swatch, '#RRGGBB', or name for 'Analog Meter'.")
+    high_high_alarm: int | float | None = Field(default=None, description="High-High alarm band threshold on 'Analog Meter'.")
+    high_alarm: int | float | None = Field(default=None, description="High alarm band threshold on 'Analog Meter'.")
+    low_alarm: int | float | None = Field(default=None, description="Low alarm band threshold on 'Analog Meter'.")
+    low_low_alarm: int | float | None = Field(default=None, description="Low-Low alarm band threshold on 'Analog Meter'.")
+    alarm_high_color: int | str | None = Field(default=None, description="High alarm band color swatch, '#RRGGBB', or name on 'Analog Meter'.")
+    alarm_low_color: int | str | None = Field(default=None, description="Low alarm band color swatch, '#RRGGBB', or name on 'Analog Meter'.")
+    digits: int | None = Field(default=None, description="Wheel count / total digits for 'Thumbwheel' or Numeric widgets.")
+    rollover: bool | None = Field(default=None, description="Enable digit rollover on 'Thumbwheel' or 'Screen Selector'.")
+    button_count: int | None = Field(default=None, description="Number of buttons (2..16) on 'Radio Button'.")
+    step_count: int | None = Field(default=None, description="Number of steps (2..4) on 'Step Switch'.")
+    step_tags: list[str] | None = Field(default=None, description="Per-step/per-button PLC tag names for 'Step Switch' (`SW1..SW4`) or 'Tri-State Switch' (`Button1..Button3`).")
+    button_labels: list[str] | None = Field(default=None, description="Per-button caption strings for 'Radio Button', 'Step Switch', or 'Tri-State Switch'.")
+    key_text: str | None = Field(default=None, description="Literal character/number string sent by 'Key Button'.")
+    control_key: str | None = Field(default=None, description="Control key sent by 'Key Button' (e.g. 'Enter', 'BS', 'CLR', 'ESC').")
+    system_key: str | None = Field(default=None, description="System key sent by 'Key Button'.")
+    selector_type: str | None = Field(default=None, description="'Screen Selector' display style ('popup' or 'static').")
+    screens: list[int] | None = Field(default=None, description="Selectable destination screen numbers (e.g. [1, 2, 3]) for 'Screen Selector'.")
+    select_all_screens: bool | None = Field(default=None, description="Include all project screens in 'Screen Selector'.")
+    x_tag: str | None = Field(default=None, description="Horizontal X-axis movement tag for 'Animation Bitmap'.")
+    y_tag: str | None = Field(default=None, description="Vertical Y-axis movement tag for 'Animation Bitmap'.")
+    rotation_tag: str | None = Field(default=None, description="Rotation angle tag for 'Animation Bitmap'.")
+    top_left_color: int | str | None = Field(default=None, description="3D bezel top/left color for 'Frame'.")
+    bottom_right_color: int | str | None = Field(default=None, description="3D bezel bottom/right color for 'Frame'.")
 
 
 class PasswordGroupInput(_FlexItemModel):
@@ -963,11 +1000,15 @@ def create_server(
     @mcp.tool()
     def cmore_configure_panel_network(
         panel_name: str | None = None,
+        ethernet_port: int = 1,
         use_dhcp: bool | None = None,
         ip_address: str | None = None,
         subnet_mask: str | None = None,
         gateway: str | None = None,
         dns_preferred: str | None = None,
+        port2_use_dhcp: bool | None = None,
+        port2_ip_address: str | None = None,
+        port2_subnet_mask: str | None = None,
         web_server_enabled: bool | None = None,
         web_port: int | None = None,
         web_https: bool | None = None,
@@ -978,14 +1019,18 @@ def create_server(
         email_from: str | None = None,
         remote_access_enabled: bool | None = None,
     ) -> dict[str, Any]:
-        """Automate Setup -> Panel Network (40409) across Panel Name, Ethernet IP/DHCP, Web Server, FTP, Email SMTP, and Remote Access."""
+        """Automate Setup -> Panel Network (40409) across Panel Name, Port 1 & Dual-Ethernet Port 2 (EA-ECOM on EA9-T10WCL/T12CL/T15CL), Web Server, FTP, Email SMTP, and Remote Access."""
         return controller.configure_panel_network(
             panel_name=panel_name,
+            ethernet_port=ethernet_port,
             use_dhcp=use_dhcp,
             ip_address=ip_address,
             subnet_mask=subnet_mask,
             gateway=gateway,
             dns_preferred=dns_preferred,
+            port2_use_dhcp=port2_use_dhcp,
+            port2_ip_address=port2_ip_address,
+            port2_subnet_mask=port2_subnet_mask,
             web_server_enabled=web_server_enabled,
             web_port=web_port,
             web_https=web_https,
@@ -1167,8 +1212,9 @@ def create_server(
         screen_number: int | None = None,
         x: int | None = None,
         y: int | None = None,
+        pin: str | None = None,
     ) -> dict[str, Any]:
-        """Interactively control live `EA-Run.exe` C-more EA9 Simulator (`status`, `get_tags`, `set_tag`, `switch_screen`, `tap`, `stop`)."""
+        """Interactively control live `EA-Run.exe` C-more EA9 Simulator (`status`, `get_tags`, `set_tag`, `switch_screen`, `enter_password`, `ack_alarm`, `tap`, `stop`)."""
         return controller.simulator_control(
             action=action,
             tag_name=tag_name,
@@ -1176,6 +1222,7 @@ def create_server(
             screen_number=screen_number,
             x=x,
             y=y,
+            pin=pin,
         )
 
     # =========================================================================
@@ -1377,6 +1424,125 @@ def create_server(
             save_changes=save_changes,
             exit_app=exit_app,
             stop_simulator=stop_simulator,
+        )
+
+    # =========================================================================
+    # GROUP H (V2.4): Deep Object Property Inspection, Live Tag CRUD & Rename,
+    #                 Per-Tag Cross-Reference & Navigation Flow Graph,
+    #                 Protected OEM Project Save, Custom Keypads & Rockwell L5K/L5X Bridge
+    # =========================================================================
+
+    @mcp.tool()
+    def cmore_inspect_object_properties(
+        object_name: str,
+        screen_number: int | None = None,
+        include_tabs: bool = True,
+        include_geometry: bool = True,
+    ) -> dict[str, Any]:
+        """Read back bound PLC/Internal tags, button action mode, target/popup/selectable screens, captions, numeric ranges, trend pens, visibility, and password groups of an HMI object (read-only)."""
+        return controller.inspect_object_properties(
+            object_name=object_name,
+            screen_number=screen_number,
+            include_tabs=include_tabs,
+            include_geometry=include_geometry,
+        )
+
+    @mcp.tool()
+    def cmore_manage_tags(
+        action: str = "list",
+        tag_name: str | None = None,
+        new_name: str | None = None,
+        device_name: str = "<INTERNAL>",
+        data_type: str = "Discrete",
+        address: str | None = None,
+        data_count: int = 1,
+        retentive: bool = False,
+        include_system_tags: bool = False,
+        filter_device: str | None = None,
+        used_only: bool | None = None,
+    ) -> dict[str, Any]:
+        """Perform live Tag Name Database (40396) CRUD (`list`, `add`, `edit`, `rename` — auto-updating all bound HMI objects across screens — `delete`, `delete_unused`)."""
+        return controller.manage_tags(
+            action=action,
+            tag_name=tag_name,
+            new_name=new_name,
+            device_name=device_name,
+            data_type=data_type,
+            address=address,
+            data_count=data_count,
+            retentive=retentive,
+            include_system_tags=include_system_tags,
+            filter_device=filter_device,
+            used_only=used_only,
+        )
+
+    @mcp.tool()
+    def cmore_inspect_cross_reference_and_flow(
+        screen_number: int | None = None,
+        tag_filter: str | None = None,
+        include_events: bool = True,
+    ) -> dict[str, Any]:
+        """Build a per-tag cross-reference map (`TagName -> [{screen_number, object_name, object_type, property}]`) and directed screen navigation flow graph with orphan screen detection."""
+        return controller.inspect_cross_reference_and_flow(
+            screen_number=screen_number,
+            tag_filter=tag_filter,
+            include_events=include_events,
+        )
+
+    @mcp.tool()
+    def cmore_save_protected_project(
+        target_path: str,
+        overwrite: bool = True,
+    ) -> dict[str, Any]:
+        """Save a read-only OEM panel-deployment `.eap9` copy via File -> Save Project As Protected Copy... (40292)."""
+        return controller.save_protected_project(
+            target_path=target_path,
+            overwrite=overwrite,
+        )
+
+    @mcp.tool()
+    def cmore_configure_custom_keypad(
+        action: str = "list",
+        keypad_number: int | None = None,
+        keypad_name: str | None = None,
+        background_color: int | str | None = None,
+        exit_keypad_mode: bool | None = None,
+        return_screen: int = 1,
+    ) -> dict[str, Any]:
+        """List, select, customize background color, or exit EA9's 12 customizable virtual keypads (`#11000..#11005` EA9 System Default & `#11400..#11405` Classic Default) via Database -> Define Keypad (40403)."""
+        return controller.configure_custom_keypad(
+            action=action,
+            keypad_number=keypad_number,
+            keypad_name=keypad_name,
+            background_color=background_color,
+            exit_keypad_mode=exit_keypad_mode,
+            return_screen=return_screen,
+        )
+
+    @mcp.tool()
+    def cmore_convert_l5k_tags(
+        l5k_text_or_path: str,
+        device_name: str = "DEV001",
+        protocol_id: int = 409,
+        program_filter: str | None = None,
+        include_program_tags: bool = True,
+        expand_structures: bool = True,
+        max_array_elements: int = 16,
+        output_csv_path: str | None = None,
+    ) -> dict[str, Any]:
+        """Convert Allen-Bradley / Rockwell Studio 5000 / RSLogix 5000 (`.L5K`, `.L5X`, Tag CSV) or Micro800 CCW tag exports into a validated C-more EA9 Tag CSV (Protocols `409`, `415`, `413`)."""
+        if output_csv_path:
+            safety.check_write_allowed("cmore_convert_l5k_tags", target=output_csv_path, is_live_panel_action=False)
+            safety.backup_file(output_csv_path, reason="pre_l5k_tag_bridge")
+        return convert_l5k_tags_to_cmore(
+            l5k_text_or_path=l5k_text_or_path,
+            device_name=device_name,
+            protocol_id=protocol_id,
+            program_filter=program_filter,
+            include_program_tags=include_program_tags,
+            expand_structures=expand_structures,
+            max_array_elements=max_array_elements,
+            output_csv_path=output_csv_path,
         )
 
     # =========================================================================
