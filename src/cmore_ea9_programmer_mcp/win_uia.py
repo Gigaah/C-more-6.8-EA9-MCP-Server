@@ -73,7 +73,10 @@ def _is_transient_class(class_name: str) -> bool:
 
 def escape_pywinauto_keys(text: str, *, multiline: bool = False) -> str:
     """Escape literal characters that pywinauto send_keys treats as modifiers, preserving spaces and optional '\\n'."""
-    norm = text.replace("\r\n", "\n").replace("\r", "\n")
+    raw = str(text)
+    if multiline:
+        raw = raw.replace("\\r\\n", "\n").replace("\\n", "\n")
+    norm = raw.replace("\r\n", "\n").replace("\r", "\n")
     special = {"+", "^", "%", "~", "(", ")", "{", "}"}
     out: list[str] = []
     for ch in norm:
@@ -304,6 +307,7 @@ class UIABackend(abc.ABC):
         dialog_handle: int,
         *,
         device_name: str | None = None,
+        use_file_devices: bool = False,
     ) -> dict[str, Any]:
         """Automate C-more EA9 v6.8's WinForms 'Import Tag Name Database from Excel/CSV File' dialog."""
 
@@ -335,10 +339,10 @@ class UIABackend(abc.ABC):
         main_handle: int,
         pid: int,
         *,
-        left: int,
-        top: int,
-        width: int,
-        height: int,
+        left: int | None = None,
+        top: int | None = None,
+        width: int | None = None,
+        height: int | None = None,
     ) -> dict[str, Any]:
         """Set exact 1-pixel Left, Top, Width, Height on the selected object via EA9's docked Property List (aid=661)."""
 
@@ -667,36 +671,40 @@ class WindowsUIABackend(UIABackend):
         return None
 
     def find_simulator_window(self) -> WindowInfo | None:
-        pids = self._find_pids_by_exe("EA-Run.exe")
-        if not pids:
-            return None
-        if self._user32:
-            found: list[tuple[int, int]] = []
-            WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-
-            def _sim_cb(hwnd: int, _lp: int) -> bool:
-                h = int(hwnd)
-                if not self._user32.IsWindowVisible(h):
-                    return True
-                wpid = ctypes.c_ulong(0)
-                self._user32.GetWindowThreadProcessId(h, ctypes.byref(wpid))
-                if int(wpid.value) not in pids:
-                    return True
-                cbuf = ctypes.create_unicode_buffer(128)
-                self._user32.GetClassNameW(h, cbuf, 128)
-                if _is_transient_class(cbuf.value):
-                    return True
-                rc = _RECT()
-                self._user32.GetWindowRect(h, ctypes.byref(rc))
-                if (rc.right - rc.left) > 80 and (rc.bottom - rc.top) > 80:
-                    found.append((h, int(wpid.value)))
-                    return False
-                return True
-
-            self._user32.EnumWindows(WNDENUMPROC(_sim_cb), 0)
-            if found:
-                return self._window_info_from_hwnd(found[0][0], pid=found[0][1], process_name="EA-Run.exe")
+        """Locate the primary C-more EA9 Simulator touch display window ('EA9-Run'), falling back to control dialog only if display is absent."""
+        wins = self.find_simulator_windows()
+        if wins.get("display") is not None:
+            return wins["display"]
+        if wins.get("control") is not None:
+            return wins["control"]
         return None
+
+    def tile_simulator_windows(self) -> dict[str, Any]:
+        """Position EA-Run.exe's floating #32770 'Simulation' Tag/Screen controller non-overlapping beside 'EA9-Run' display."""
+        wins = self.find_simulator_windows()
+        disp = wins.get("display")
+        ctrl_w = wins.get("control")
+        if not self._user32 or disp is None or ctrl_w is None:
+            return {"tiled": False}
+        dr = disp.rect
+        cr = ctrl_w.rect
+        cw = max(100, cr["right"] - cr["left"])
+        ch = max(100, cr["bottom"] - cr["top"])
+        overlaps = not (
+            cr["right"] <= dr["left"]
+            or cr["left"] >= dr["right"]
+            or cr["bottom"] <= dr["top"]
+            or cr["top"] >= dr["bottom"]
+        )
+        if not overlaps:
+            return {"tiled": False, "already_non_overlapping": True}
+        screen_w = int(self._user32.GetSystemMetrics(0) or 1920)
+        new_x = dr["right"] + 16
+        if new_x + cw > screen_w:
+            new_x = max(0, dr["left"] - cw - 16)
+        new_y = max(0, dr["top"])
+        self._user32.SetWindowPos(int(ctrl_w.handle), 0, int(new_x), int(new_y), int(cw), int(ch), 0x0015)
+        return {"tiled": True, "control_xy": [int(new_x), int(new_y)]}
 
     def launch_process(self, exe_path: str, args: list[str] | None = None, wait_seconds: float = 3.0) -> int:
         cmd = [str(exe_path)] + list(args or [])
@@ -1367,21 +1375,40 @@ class WindowsUIABackend(UIABackend):
                     break
         return {"ok": True, "mode": mode, "file_path": str(file_path)}
 
+    def _read_checkbox_state_hwnd(self, cb_hwnd: int) -> bool:
+        """Read true checked state for both native Win32 CheckBoxes and .NET WinForms owner-drawn CheckBoxes."""
+        cls = ""
+        if self._user32:
+            cls_buf = ctypes.create_unicode_buffer(128)
+            self._user32.GetClassNameW(int(cb_hwnd), cls_buf, 128)
+            cls = cls_buf.value.lower()
+        if "windowsforms" in cls:
+            try:
+                w_cb = self._window_from_handle(int(cb_hwnd))
+                ts = w_cb.get_toggle_state()
+                if ts in (0, 1):
+                    return bool(ts == 1)
+            except Exception:
+                pass
+        return bool(self._send_msg_timeout(cb_hwnd, self.BM_GETCHECK, 0, 0) == 1)
+
     def _set_checkbox_hwnd(self, cb_hwnd: int, want: bool) -> bool:
-        """Idempotently set a Win32 or WinForms CheckBox HWND state."""
+        """Idempotently set a Win32 or .NET WinForms CheckBox HWND state."""
         if not self._user32 or not cb_hwnd:
             return False
-        cur = bool(self._send_msg_timeout(cb_hwnd, self.BM_GETCHECK, 0, 0) == 1)
+        cur = self._read_checkbox_state_hwnd(cb_hwnd)
         if cur == bool(want):
             return False
         self._user32.PostMessageW(int(cb_hwnd), self.BM_CLICK, 0, 0)
-        time.sleep(0.05)
-        after = bool(self._send_msg_timeout(cb_hwnd, self.BM_GETCHECK, 0, 0) == 1)
+        time.sleep(0.06)
+        after = self._read_checkbox_state_hwnd(cb_hwnd)
         if after != bool(want):
             rc = _RECT()
             if self._user32.GetWindowRect(int(cb_hwnd), ctypes.byref(rc)):
-                self.click_screen((rc.left + rc.right) // 2, (rc.top + rc.bottom) // 2)
-                time.sleep(0.05)
+                # Click near left checkbox glyph (+16px) so GroupBox-header checkboxes toggle reliably
+                click_x = min((rc.left + rc.right) // 2, rc.left + 16)
+                self.click_screen(click_x, (rc.top + rc.bottom) // 2)
+                time.sleep(0.06)
         return True
 
     def complete_winforms_tag_export_dialog(
@@ -1452,6 +1479,7 @@ class WindowsUIABackend(UIABackend):
         dialog_handle: int,
         *,
         device_name: str | None = None,
+        use_file_devices: bool = False,
     ) -> dict[str, Any]:
         """Automate C-more EA9 v6.8's WinForms 'Import Tag Name Database from Excel/CSV File' dialog."""
         if not self._user32:
@@ -1460,7 +1488,26 @@ class WindowsUIABackend(UIABackend):
         ctrls = self._enum_hwnd_controls(dialog_handle, visible_only=True)
 
         selected_dev: str | None = None
-        if device_name:
+        if use_file_devices or not device_name:
+            for c in ctrls:
+                if ".button." in c.class_name.lower() and (
+                    "import file" in c.text.strip().lower() or c.text.strip().lower() == "all"
+                ):
+                    self.click_screen((c.rect.left + c.rect.right) // 2, (c.rect.top + c.rect.bottom) // 2)
+                    selected_dev = "<FROM_CSV>"
+                    time.sleep(0.06)
+                    break
+        elif device_name:
+            for c in ctrls:
+                if (
+                    ".button." in c.class_name.lower()
+                    and ("select" in c.text.strip().lower() or "device" in c.text.strip().lower())
+                    and "import file" not in c.text.strip().lower()
+                ):
+                    self.click_screen((c.rect.left + c.rect.right) // 2, (c.rect.top + c.rect.bottom) // 2)
+                    time.sleep(0.06)
+                    break
+            ctrls = self._enum_hwnd_controls(dialog_handle, visible_only=True)
             combos = [c for c in ctrls if ".combobox." in c.class_name.lower() or c.class_name.lower() == "combobox"]
             for cb in combos:
                 if cb.enabled and self._select_combo_hwnd_text(cb.hwnd, device_name) >= 0:
@@ -1897,12 +1944,23 @@ class WindowsUIABackend(UIABackend):
             time.sleep(0.04)
             return True
 
+        def _normalize_multiline_caption(raw_val: str) -> str:
+            """Unescape literal two-char '\\n' / '\\r\\n' passed by JSON tool calls into real CRLF newlines."""
+            return (
+                str(raw_val)
+                .replace("\\r\\n", "\n")
+                .replace("\\n", "\n")
+                .replace("\r\n", "\n")
+                .replace("\r", "\n")
+                .replace("\n", "\r\n")
+            )
+
         def _set_textbox(container_aid: str, text_val: str) -> bool:
             tb = _child_with_aid(container_aid, "textBox_Main")
             if tb is None:
                 return False
             tb_h = int(tb.handle or 0)
-            crlf_text = str(text_val).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+            crlf_text = _normalize_multiline_caption(str(text_val))
             if tb_h:
                 self._send_msg_timeout(tb_h, self.WM_SETTEXT, 0, crlf_text)
                 rc = _RECT()
@@ -1916,7 +1974,7 @@ class WindowsUIABackend(UIABackend):
             else:
                 _click_elem(tb)
                 time.sleep(0.04)
-                pwa_send_keys("{HOME}+{END}{BACKSPACE}" + escape_pywinauto_keys(str(text_val), multiline=True), pause=0.01)
+                pwa_send_keys("{HOME}+{END}{BACKSPACE}" + escape_pywinauto_keys(crlf_text, multiline=True), pause=0.01)
             time.sleep(0.03)
             return True
 
@@ -1994,10 +2052,35 @@ class WindowsUIABackend(UIABackend):
                 applied.append(f"mode:{rb_aid}")
                 time.sleep(0.04)
 
-        # 3. Multiline Text / OFF Text / ON Text (accept both 'label' and 'text' keys)
+        # 2b. Digital Clock & Calendar (EADigitalClock 50231): select Date, Time, or Time & Date radio
+        clock_mode = spec.get("clock_mode")
+        if otype.strip().lower() == "calendar" and not clock_mode:
+            clock_mode = "date"
+        if clock_mode:
+            cm_key = str(clock_mode).strip().lower().replace("_", "").replace("-", "").replace(" ", "")
+            cm_aid = {
+                "date": "radioButton_Clock_Date",
+                "calendar": "radioButton_Clock_Date",
+                "time": "radioButton_Clock_Time",
+                "timeanddate": "radioButton_Clock_TimeAndDate",
+                "datetime": "radioButton_Clock_TimeAndDate",
+                "both": "radioButton_Clock_TimeAndDate",
+            }.get(cm_key)
+            if cm_aid and _first(cm_aid) is not None:
+                _click_elem(_first(cm_aid))
+                applied.append(f"clock_mode:{cm_aid}")
+                time.sleep(0.04)
+
+        # 3. Multiline Text / OFF Text / ON Text / Valve Open-Closed Text (accept both 'label' and 'text' keys)
         label_val = spec.get("label") if spec.get("label") is not None else spec.get("text")
         off_val = spec.get("off_text")
         on_val = spec.get("on_text")
+        open_txt = spec.get("open_text")
+        closed_txt = spec.get("closed_text")
+        if open_txt is not None and _set_textbox("uiLanguageTextBox_Open", str(open_txt)):
+            applied.append(f"open_text:{open_txt}")
+        if closed_txt is not None and _set_textbox("uiLanguageTextBox_Closed", str(closed_txt)):
+            applied.append(f"closed_text:{closed_txt}")
         if any(v is not None for v in (label_val, off_val, on_val)):
             if _first("uiLanguageTextBox_OFFText") is not None and _first("uiLanguageTextBox_ONText") is not None:
                 eff_off = str(off_val if off_val is not None else (label_val if label_val is not None else ""))
@@ -2011,28 +2094,137 @@ class WindowsUIABackend(UIABackend):
                     label_val if label_val is not None else (off_val if off_val is not None else (on_val or ""))
                 )
                 if eff_txt:
-                    for single_aid in ("uiLanguageTextBox_Text", "uiLanguageTextBox_General_Text"):
+                    for single_aid in (
+                        "uiLanguageTextBox_Text",
+                        "uiLanguageTextBox_General_Text",
+                        "uiLanguageTextBox_Button1",
+                    ):
                         if _set_textbox(single_aid, eff_txt):
                             applied.append(f"text:{eff_txt}")
                             break
+                    else:
+                        tb_plain = _first("textBox_Text")
+                        if tb_plain is not None and tb_plain.handle:
+                            self._send_msg_timeout(
+                                int(tb_plain.handle), self.WM_SETTEXT, 0, _normalize_multiline_caption(eff_txt)
+                            )
+                            applied.append(f"text:{eff_txt}")
 
-        # 4. Tag Name(s)
+        # 4. Tag Name(s) — full coverage across single-tag, dual-tag, PID multi-tag, and alternate-container widgets!
         tag_name = spec.get("tag_name")
-        string_tag = spec.get("string_tag") or tag_name
+        string_tag = spec.get("string_tag") or (tag_name if "text entry" in otype.lower() or is_dynamic_text else None)
         trigger_tag = spec.get("trigger_tag")
+        indicator_tag = spec.get("indicator_tag")
+        read_tag = spec.get("read_tag")
+        write_tag = spec.get("write_tag")
+        open_tag = spec.get("open_tag")
+        close_tag = spec.get("close_tag")
+        sp_tag = spec.get("sp_tag")
+        pv_tag = spec.get("pv_tag")
+        output_tag = spec.get("output_tag")
+        mode_tag = spec.get("mode_tag")
+        alarm_tag = spec.get("alarm_tag")
+
         if is_dynamic_text and (string_tag or trigger_tag):
             eff_trig = str(trigger_tag or "SYS BIT ON")
             if _set_tag_in_container("uiVisibilityControl_Trigger", eff_trig, expect_string=False):
                 applied.append(f"trigger_tag:{eff_trig}")
             if string_tag and _set_tag_in_container("uiTagControl_StringTag", str(string_tag), expect_string=True):
                 applied.append(f"string_tag:{string_tag}")
-        elif tag_name:
-            for tag_cont in ("uiTagControl_Tag", "uiTagControl_Entry", "uiTagControl_Display", "uiTagControl_StringTag"):
+        elif "indicator button" in otype.lower():
+            pb_t = tag_name or write_tag or indicator_tag
+            ind_t = indicator_tag or read_tag or tag_name
+            if pb_t and _set_tag_in_container("uiTagControl_PushButtonTag", str(pb_t)):
+                applied.append(f"pushbutton_tag:{pb_t}")
+            if ind_t and _set_tag_in_container("uiTagControl_IndicatorLightTag", str(ind_t)):
+                applied.append(f"indicator_tag:{ind_t}")
+        elif "bitmap button" in otype.lower():
+            pb_t = tag_name or write_tag or indicator_tag
+            ind_t = indicator_tag or read_tag or tag_name
+            if pb_t and _set_tag_in_container("uiTagControl_ButtonTag", str(pb_t)):
+                applied.append(f"button_tag:{pb_t}")
+            if ind_t and _set_tag_in_container("uiTagControl_IndicatorTag", str(ind_t)):
+                applied.append(f"indicator_tag:{ind_t}")
+        elif "increment/decrement value" in otype.lower():
+            rd_t = read_tag or tag_name or write_tag
+            wr_t = write_tag or tag_name or read_tag
+            if rd_t and _set_tag_in_container("uiTagControl_Read", str(rd_t)):
+                applied.append(f"read_tag:{rd_t}")
+            if wr_t and _set_tag_in_container("uiTagControl_Write", str(wr_t)):
+                applied.append(f"write_tag:{wr_t}")
+        elif "valve indicator" in otype.lower():
+            op_t = open_tag or tag_name or close_tag
+            cl_t = close_tag or indicator_tag or tag_name or open_tag
+            if op_t and _set_tag_in_container("uiTagControl_OpenTagName", str(op_t)):
+                applied.append(f"open_tag:{op_t}")
+            if cl_t and _set_tag_in_container("uiTagControl_ClosedTagName", str(cl_t)):
+                applied.append(f"close_tag:{cl_t}")
+        elif "tri-state switch" in otype.lower():
+            b2_t = tag_name or read_tag
+            b3_t = write_tag or indicator_tag or tag_name
+            if b2_t and _set_tag_in_container("uiTagControl_Button2", str(b2_t)):
+                applied.append(f"button2_tag:{b2_t}")
+            if b3_t and _set_tag_in_container("uiTagControl_Button3", str(b3_t)):
+                applied.append(f"button3_tag:{b3_t}")
+        elif "step switch" in otype.lower() and tag_name:
+            for sw_aid in ("uiTagControl_SW1", "uiTagControl_SW2"):
+                if _first(sw_aid) is not None and _set_tag_in_container(sw_aid, str(tag_name)):
+                    applied.append(f"{sw_aid}:{tag_name}")
+        elif "pid faceplate" in otype.lower():
+            for pid_aid, pid_t in (
+                ("uiTagControl_PV", pv_tag or tag_name),
+                ("uiTagControl_SP", sp_tag or write_tag or tag_name),
+                ("uiTagControl_Output", output_tag or indicator_tag or tag_name),
+                ("uiTagControl_Mode", mode_tag),
+                ("uiTagControl_Alarm", alarm_tag),
+            ):
+                if pid_t and _first(pid_aid) is not None and _set_tag_in_container(pid_aid, str(pid_t)):
+                    applied.append(f"{pid_aid}:{pid_t}")
+        elif tag_name or string_tag or trigger_tag:
+            eff_primary = str(tag_name or string_tag or trigger_tag)
+            if "radio button" in otype.lower() and _first("radioButton_TagAssign_Word") is not None:
+                _click_elem(_first("radioButton_TagAssign_Word"))
+                time.sleep(0.05)
+                by_aid.clear()
+                _index_tree(root)
+            expect_str = "text entry" in otype.lower() or (string_tag is not None and not tag_name)
+            known_tag_containers = (
+                "uiTagControl_Tag",
+                "uiTagControl_Entry",
+                "uiTagControl_Display",
+                "uiTagControl_StringTag",
+                "uiTagControl_TagName",
+                "uiTagControl_SwitchTag",
+                "uiTagControl_PushButtonTag",
+                "uiTagControl_ButtonTag",
+                "uiTagControl_Button",
+                "uiTagControl_Notification",
+            )
+            bound_primary = False
+            for tag_cont in known_tag_containers:
                 if _first(tag_cont) is not None:
-                    expect_str = tag_cont == "uiTagControl_StringTag" or "text entry" in otype.lower()
-                    if _set_tag_in_container(tag_cont, str(tag_name), expect_string=expect_str):
-                        applied.append(f"tag_name:{tag_name}")
+                    if _set_tag_in_container(
+                        tag_cont, eff_primary, expect_string=expect_str or tag_cont == "uiTagControl_StringTag"
+                    ):
+                        applied.append(f"tag_name:{eff_primary}")
+                        bound_primary = True
                         break
+            if not bound_primary:
+                for dyn_aid in sorted(by_aid):
+                    if dyn_aid.startswith("uiTagControl_") and _set_tag_in_container(
+                        dyn_aid, eff_primary, expect_string=expect_str
+                    ):
+                        applied.append(f"tag_name({dyn_aid}):{eff_primary}")
+                        break
+            if indicator_tag and _first("checkBox_UseDisplayTag") is not None:
+                cb_ud = _first("checkBox_UseDisplayTag")
+                if cb_ud is not None and cb_ud.handle:
+                    self._set_checkbox_hwnd(int(cb_ud.handle), True)
+                    time.sleep(0.04)
+                    by_aid.clear()
+                    _index_tree(root)
+                if _set_tag_in_container("uiTagControl_Display", str(indicator_tag)):
+                    applied.append(f"display_tag:{indicator_tag}")
 
         # 5. Numeric Digits & Leading Zeros
         tot_digits = spec.get("total_digits")
@@ -2149,10 +2341,23 @@ class WindowsUIABackend(UIABackend):
             _pick_palette("uiColorPalette_ONBack", on_bg, "on_back_color")
         elif is_shape:
             _pick_palette("uiColorPalette_LineColor", line_col, "line_color")
-            _pick_palette("uiColorPalette_FillOn", back_col, "fill_color")
-            if back_col is not None and _first("uiColorPalette_FillOn") is None:
-                _pick_palette("uiColorPalette_Back", back_col, "fill_color")
-                _pick_palette("uiColorPalette_FillColor", back_col, "fill_color")
+            _pick_palette("uiColorPalette_OutlineColor", line_col, "line_color")
+            # EA9 Rectangle / Circle / Triangle enable uiColorPalette_FillOn once checkBox_UseFill is checked above
+            want_fill_col = off_bg if off_bg is not None else back_col
+            if _is_elem_enabled(_first("uiColorPalette_FillOff")):
+                _pick_palette("uiColorPalette_FillOff", want_fill_col, "fill_color")
+            if _is_elem_enabled(_first("uiColorPalette_FillOn")):
+                _pick_palette("uiColorPalette_FillOn", on_bg if on_bg is not None else want_fill_col, "fill_color")
+            if _first("uiColorPalette_InteriorColor") is not None:
+                _pick_palette("uiColorPalette_InteriorColor", want_fill_col, "fill_color")
+            if (
+                want_fill_col is not None
+                and _first("uiColorPalette_FillOff") is None
+                and _first("uiColorPalette_FillOn") is None
+                and _first("uiColorPalette_InteriorColor") is None
+            ):
+                _pick_palette("uiColorPalette_Back", want_fill_col, "fill_color")
+                _pick_palette("uiColorPalette_FillColor", want_fill_col, "fill_color")
         elif _first("uiColorPalette_TextColor") is not None:
             _pick_palette("uiColorPalette_TextColor", text_col, "text_color")
             _pick_palette("uiColorPalette_BackColor", back_col, "back_color")
@@ -2267,7 +2472,12 @@ class WindowsUIABackend(UIABackend):
                 time.sleep(0.03)
                 return True
             if eh:
-                self._send_msg_timeout(eh, self.WM_SETTEXT, 0, str(text_val))
+                val_to_write = (
+                    _normalize_multiline_caption(str(text_val))
+                    if "richtextbox" in child_aid.lower()
+                    else str(text_val)
+                )
+                self._send_msg_timeout(eh, self.WM_SETTEXT, 0, val_to_write)
                 rc = _RECT()
                 if self._user32.GetWindowRect(eh, ctypes.byref(rc)):
                     self.click_screen((rc.left + rc.right) // 2, (rc.top + rc.bottom) // 2)
@@ -2279,8 +2489,77 @@ class WindowsUIABackend(UIABackend):
             else:
                 _click_elem(el)
                 time.sleep(0.03)
-                pwa_send_keys("{HOME}+{END}{BACKSPACE}" + escape_pywinauto_keys(str(text_val)), pause=0.01)
+                pwa_send_keys(
+                    "{HOME}+{END}{BACKSPACE}"
+                    + escape_pywinauto_keys(str(text_val), multiline="richtextbox" in child_aid.lower()),
+                    pause=0.01,
+                )
             return True
+
+        # 10b. Static Bitmap / Bitmap Button / Dynamic Bitmap local disk image binding
+        def _load_bitmap_from_disk(container_aid: str, img_path_val: Any, label_key: str) -> bool:
+            if not img_path_val:
+                return False
+            p_img = Path(str(img_path_val))
+            if not p_img.is_file():
+                raise FileNotFoundError(f"Bitmap image file not found: {img_path_val}")
+            disk_btn = _child_with_aid(container_aid, "button_Disk") or _first("button_Disk")
+            if disk_btn is None:
+                return False
+            # EA9's Open dialog filters for Windows 24-bit Bitmap files (*.bmp); auto-convert PNG/JPG/WEBP seamlessly!
+            import tempfile
+
+            staged_bmp: Path | None = None
+            load_target = p_img.resolve()
+            if p_img.suffix.lower() != ".bmp":
+                from PIL import Image as _PilImage
+
+                staged_bmp = Path(tempfile.gettempdir()) / f"cmore_ea9_{p_img.stem}_{int(time.time() * 1000)}.bmp"
+                _PilImage.open(p_img).convert("RGB").save(staged_bmp, format="BMP")
+                load_target = staged_bmp.resolve()
+
+            try:
+                _click_elem(disk_btn)
+                open_h = 0
+                dl_open = time.time() + 2.5
+                while time.time() < dl_open:
+                    time.sleep(0.05)
+                    open_h = self._find_pid_top_hwnd(dlg_pid, class_name="#32770", exclude_hwnds=base_excl)
+                    if open_h:
+                        break
+                if not open_h:
+                    return False
+                self.complete_file_dialog(open_h, str(load_target), mode="open", timeout=4.0)
+                time.sleep(0.20)
+                # Confirm any post-open resize / color notice popup if EA9 displays one
+                extra_pop = self._find_pid_top_hwnd(dlg_pid, class_name="#32770", exclude_hwnds=base_excl)
+                if extra_pop and extra_pop != open_h:
+                    ok_b = int(self._user32.GetDlgItem(int(extra_pop), 1) or self._user32.GetDlgItem(int(extra_pop), 6) or 0)
+                    if ok_b:
+                        self._user32.PostMessageW(ok_b, self.BM_CLICK, 0, 0)
+                        time.sleep(0.12)
+                applied.append(f"{label_key}:{p_img.name}")
+                return True
+            finally:
+                if staged_bmp and staged_bmp.is_file():
+                    try:
+                        staged_bmp.unlink()
+                    except OSError:
+                        pass
+
+        img_path = spec.get("image_path")
+        off_img_path = spec.get("off_image_path") or img_path
+        on_img_path = spec.get("on_image_path") or img_path
+        if img_path and _first("uiBitmapControl_Image") is not None:
+            _load_bitmap_from_disk("uiBitmapControl_Image", img_path, "image_path")
+        if off_img_path and _first("uiBitmapControl_OFF") is not None:
+            _load_bitmap_from_disk("uiBitmapControl_OFF", off_img_path, "off_image_path")
+        if on_img_path and _first("uiBitmapControl_ON") is not None:
+            _load_bitmap_from_disk("uiBitmapControl_ON", on_img_path, "on_image_path")
+        if off_img_path and _first("uiBitmapControl_OFFBitmap") is not None:
+            _load_bitmap_from_disk("uiBitmapControl_OFFBitmap", off_img_path, "off_image_path")
+        if on_img_path and _first("uiBitmapControl_ONBitmap") is not None:
+            _load_bitmap_from_disk("uiBitmapControl_ONBitmap", on_img_path, "on_image_path")
 
         # 11. QR Object (50155): qr_text / source text, error_level (L/M/Q/H), version
         qr_text = spec.get("qr_text") if spec.get("qr_text") is not None else (
@@ -2369,34 +2648,65 @@ class WindowsUIABackend(UIABackend):
         states_list = spec.get("states")
         if "multi-state" in otype.lower():
             mmode = str(spec.get("message_mode") or "").strip().lower()
-            if mmode in ("number", "message_number", "value"):
+            is_bit_mode = mmode in ("bit", "bit_number")
+            if mmode in ("number", "message_number", "value") or (
+                not is_bit_mode and isinstance(states_list, list) and states_list
+            ):
                 rb_mn = _first("radioButton_Number_Image")
                 if rb_mn is not None:
                     _click_elem(rb_mn)
                     time.sleep(0.06)
-                    applied.append("message_mode:message_number")
-            elif mmode in ("bit", "bit_number"):
+                    if mmode:
+                        applied.append("message_mode:message_number")
+            elif is_bit_mode:
                 rb_bn = _first("radioButton_Number_Bit")
                 if rb_bn is not None:
                     _click_elem(rb_bn)
                     time.sleep(0.06)
                     applied.append("message_mode:bit_number")
 
+            non_prog_mode = str(spec.get("non_programmed_mode") or "blank").strip().lower()
+            rb_np = {
+                "blank": "radioButton_Default_BlankMessage",
+                "previous": "radioButton_Default_PreviousMessage",
+                "error": "radioButton_Default_ErrorMessage",
+            }.get(non_prog_mode)
+            if rb_np and _first(rb_np) is not None:
+                _click_elem(_first(rb_np))
+                applied.append(f"non_programmed:{non_prog_mode}")
+                time.sleep(0.04)
+
             if isinstance(states_list, list) and states_list:
                 if _switch_ppg_tab("Message"):
                     for st_idx, st in enumerate(states_list, start=1):
-                        st_num = st.get("state", st.get("number", st.get("bit", st_idx)))
+                        raw_st_num = (
+                            st.get("state")
+                            if st.get("state") is not None
+                            else st.get("value")
+                            if st.get("value") is not None
+                            else st.get("number")
+                            if st.get("number") is not None
+                            else st.get("index")
+                            if st.get("index") is not None
+                            else st.get("bit", st_idx)
+                        )
+                        st_num = int(raw_st_num)
                         st_txt = str(st.get("text", st.get("message", f"State {st_num}")))
-                        # Step A: Click 'Add New' (button_Add) FIRST to unlock BitNo/MsgNo, richTextBox_Main, colors, and 'Set Attributes'
                         btn_add = _first("button_Add")
                         if _is_elem_enabled(btn_add):
                             _click_elem(btn_add)
                             time.sleep(0.08)
-                        cb_bno = _first("comboBox_BitNo")
-                        if cb_bno is not None and cb_bno.handle:
-                            if self._select_combo_hwnd_text(int(cb_bno.handle), str(st_num)) < 0:
-                                # Message Number mode is 1-based (1..255); fall back to 1-based st_idx when 0 is requested
-                                self._select_combo_hwnd_text(int(cb_bno.handle), str(st_idx))
+                            by_aid.clear()
+                            _index_tree(root)
+                        if _first("uiNumericTextBox_MessageNumber") is not None:
+                            _set_raw_edit_or_rich("uiNumericTextBox_MessageNumber", "textBox_Numeric", str(st_num))
+                        elif _first("numericUpDown_ImageNo") is not None:
+                            _type_spinner("numericUpDown_ImageNo", st_num)
+                        else:
+                            cb_bno = _first("comboBox_BitNo")
+                            if cb_bno is not None and cb_bno.handle:
+                                if self._select_combo_hwnd_text(int(cb_bno.handle), str(st_num)) < 0:
+                                    self._select_combo_hwnd_text(int(cb_bno.handle), str(st_idx))
                         _set_raw_edit_or_rich("uiEmbeddedTextBox_Message", "richTextBox_Main", st_txt)
                         st_fg = resolve_cmore_color_index(st.get("text_color", st.get("fg_color")))
                         st_bg = resolve_cmore_color_index(st.get("back_color", st.get("bg_color")))
@@ -2437,13 +2747,24 @@ class WindowsUIABackend(UIABackend):
                             applied.append(f"pen[{sfx}].legend:{p_leg}")
                         if p_col is not None:
                             _pick_palette(f"uiColorPalette_Pen_{sfx}", p_col, f"pen[{sfx}].color")
-                    # Also check if Pen tab has a Log Data checkbox on any pen
+                    # Check Pen tab and Option/Data tabs for Log Data checkboxes
                     if spec.get("log_data"):
-                        for aid_k, els in by_aid.items():
+                        logged_any = False
+                        for aid_k, els in list(by_aid.items()):
                             if "log" in aid_k.lower() and els and els[0].handle:
                                 self._set_checkbox_hwnd(int(els[0].handle), True)
                                 applied.append(f"trend_log:{aid_k}")
-                                break
+                                logged_any = True
+                        if not logged_any:
+                            for t_cand in ("Data", "Option"):
+                                if _switch_ppg_tab(t_cand):
+                                    for aid_k, els in list(by_aid.items()):
+                                        if "log" in aid_k.lower() and els and els[0].handle:
+                                            self._set_checkbox_hwnd(int(els[0].handle), True)
+                                            applied.append(f"trend_log({t_cand}):{aid_k}")
+                                            logged_any = True
+                                    if logged_any:
+                                        break
 
         # 16. Alarm List (50182): Display tab button options
         if "alarm list" in otype.lower() and spec.get("show_confirm_buttons") is not None:
@@ -2469,15 +2790,17 @@ class WindowsUIABackend(UIABackend):
                 cb_use = _child_with_aid("uiVisibilityControl_Visible", "checkBox_Use") or _first("checkBox_Use")
                 if cb_use is not None and cb_use.handle:
                     self._set_checkbox_hwnd(int(cb_use.handle), True)
-                    time.sleep(0.05)
+                    time.sleep(0.08)
                     by_aid.clear()
                     _index_tree(root)
-                if _set_tag_in_container("uiTagControl_Tag", str(vis_tag), expect_string=False):
+                if _set_tag_in_container("uiVisibilityControl_Visible", str(vis_tag), expect_string=False) or _set_tag_in_container("uiTagControl_Tag", str(vis_tag), expect_string=False):
                     applied.append(f"visibility_tag:{vis_tag}")
                 vis_val = spec.get("visibility_value")
                 if vis_val is not None:
                     _set_raw_edit_or_rich("textBox_CompareValue", "textBox_Numeric", str(vis_val))
                     applied.append(f"visibility_value:{vis_val}")
+            else:
+                applied.append("visibility_tag_unsupported_no_option_tab")
 
         # 18. Universal 'Password' Tab Group Enable (1..8)
         pw_groups = spec.get("password_groups")
@@ -2507,12 +2830,12 @@ class WindowsUIABackend(UIABackend):
         main_handle: int,
         pid: int,
         *,
-        left: int,
-        top: int,
-        width: int,
-        height: int,
+        left: int | None = None,
+        top: int | None = None,
+        width: int | None = None,
+        height: int | None = None,
     ) -> dict[str, Any]:
-        """Set exact 1-pixel Left, Top, Width, Height via EA9's docked WinForms Property List DataGridView (<1s)."""
+        """Set exact 1-pixel Left, Top, Width, Height (any subset or all 4) via EA9's docked WinForms Property List DataGridView (<1s)."""
         from PIL import ImageGrab
         from pywinauto.keyboard import send_keys as pwa_send_keys
 
@@ -2651,25 +2974,162 @@ class WindowsUIABackend(UIABackend):
             return _dismiss_bounds_warning()
 
         # Rows 5, 6, 7, 8 are Left, Top, Width, Height.
-        # If setting Left/Top first hits an edge bounds check (because old_width + new_left > panel_width),
-        # _write_grid_row dismisses the popup, Width/Height shrink on rows 7/8, and a retry pass sets Left/Top cleanly!
-        warn_5 = _write_grid_row(5, int(left))
-        warn_6 = _write_grid_row(6, int(top))
-        warn_7 = _write_grid_row(7, int(width))
-        warn_8 = _write_grid_row(8, int(height))
+        warn_5 = _write_grid_row(5, int(left)) if left is not None else False
+        warn_6 = _write_grid_row(6, int(top)) if top is not None else False
+        warn_7 = _write_grid_row(7, int(width)) if width is not None else False
+        warn_8 = _write_grid_row(8, int(height)) if height is not None else False
 
         if warn_5 or warn_6 or warn_7 or warn_8:
-            _write_grid_row(5, int(left))
-            _write_grid_row(6, int(top))
-            _write_grid_row(7, int(width))
-            _write_grid_row(8, int(height))
+            if left is not None:
+                _write_grid_row(5, int(left))
+            if top is not None:
+                _write_grid_row(6, int(top))
+            if width is not None:
+                _write_grid_row(7, int(width))
+            if height is not None:
+                _write_grid_row(8, int(height))
 
+        out_res: dict[str, Any] = {"ok": True}
+        if left is not None:
+            out_res["left"] = int(left)
+        if top is not None:
+            out_res["top"] = int(top)
+        if width is not None:
+            out_res["width"] = int(width)
+        if height is not None:
+            out_res["height"] = int(height)
+        return out_res
+
+    def read_selected_object_geometry_via_property_list(
+        self,
+        main_handle: int,
+        pid: int,
+    ) -> dict[str, Any]:
+        """Read exact 1-pixel Left, Top, Width, Height of the currently selected object from EA9's docked Property List while preserving clipboard."""
+        if not self._user32:
+            return {"ok": False, "error": "Win32 unavailable"}
+        try:
+            import win32clipboard
+            from PIL import Image
+            from pywinauto.keyboard import send_keys as pwa_send_keys
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+        plist_h = 0
+        for c in self._enum_hwnd_controls(main_handle, visible_only=True):
+            if c.text.strip() == "Property List" or c.ctrl_id == 661:
+                plist_h = c.hwnd
+                break
+        if not plist_h:
+            self.post_menu_command(main_handle, 40437)
+            time.sleep(0.35)
+            for c in self._enum_hwnd_controls(main_handle, visible_only=True):
+                if c.text.strip() == "Property List" or c.ctrl_id == 661:
+                    plist_h = c.hwnd
+                    break
+        if not plist_h:
+            return {"ok": False, "error": "Property List pane not found"}
+
+        prc = _RECT()
+        self._user32.GetWindowRect(plist_h, ctypes.byref(prc))
+        grids = [
+            gc
+            for gc in self._enum_hwnd_controls(plist_h, visible_only=True)
+            if "windowsforms10.window.8" in gc.class_name.lower()
+            and (gc.rect.right - gc.rect.left) > 120
+            and (gc.rect.bottom - gc.rect.top) > 120
+            and gc.rect.top >= (prc.top + 85)
+        ]
+        if not grids:
+            return {"ok": False, "error": "Property List DataGridView not found"}
+        grids.sort(key=lambda g: (-g.rect.top, (g.rect.right - g.rect.left) * (g.rect.bottom - g.rect.top)))
+        grc = grids[0].rect
+        gw = max(150, grc.right - grc.left)
+        scale = self.get_window_dpi_scale(main_handle)
+        row_h = 19.0 * scale
+
+        self.bring_to_foreground(main_handle)
+        pw_png = self._capture_print_window(main_handle)
+        if pw_png:
+            mrc = _RECT()
+            if self._user32.GetWindowRect(int(main_handle), ctypes.byref(mrc)):
+                pw_img = Image.open(io.BytesIO(pw_png)).convert("RGB")
+                y_lo = max(0, int(round((grc.top - mrc.top) / scale)))
+                x_lo = max(0, int(round((grc.left + gw * 0.65 - mrc.left) / scale)))
+                x_hi = min(pw_img.width, int(round((grc.right - mrc.left) / scale)))
+                reds = [
+                    (xx, yy)
+                    for yy in range(y_lo, min(pw_img.height, y_lo + 30))
+                    for xx in range(x_lo, x_hi)
+                    if pw_img.getpixel((xx, yy))[0] > 195 and pw_img.getpixel((xx, yy))[1] < 50
+                ]
+                if len(reds) >= 12:
+                    rx1, rx2 = min(p[0] for p in reds), max(p[0] for p in reds)
+                    ry1, ry2 = min(p[1] for p in reds), max(p[1] for p in reds)
+                    row0_y = int(round(mrc.top + ((ry1 + ry2) // 2) * scale))
+                    on_x = int(round(mrc.left + (rx1 - max(12, (rx2 - rx1) // 2) - 2) * scale))
+                    self.click_screen(grc.left + int(gw * 0.14), row0_y)
+                    time.sleep(0.05)
+                    self.click_screen(on_x, row0_y)
+                    time.sleep(0.18)
+
+        def _clip_read() -> str | None:
+            for _ in range(10):
+                try:
+                    win32clipboard.OpenClipboard()
+                    try:
+                        if win32clipboard.IsClipboardFormatAvailable(win32clipboard.CF_UNICODETEXT):
+                            return str(win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT))
+                        return None
+                    finally:
+                        win32clipboard.CloseClipboard()
+                except Exception:
+                    time.sleep(0.015)
+            return None
+
+        def _clip_write(val_s: str | None) -> None:
+            for _ in range(10):
+                try:
+                    win32clipboard.OpenClipboard()
+                    try:
+                        win32clipboard.EmptyClipboard()
+                        if val_s is not None:
+                            win32clipboard.SetClipboardText(val_s, win32clipboard.CF_UNICODETEXT)
+                    finally:
+                        win32clipboard.CloseClipboard()
+                    return
+                except Exception:
+                    time.sleep(0.015)
+
+        saved_clip = _clip_read()
+        val_x = grc.left + int(gw * 0.62)
+        coords: dict[str, int] = {}
+        try:
+            for idx_r, key_nm in ((5, "left"), (6, "top"), (7, "width"), (8, "height")):
+                _clip_write(None)
+                ry = int(round(grc.top + (idx_r + 0.5) * row_h))
+                self.click_screen(val_x, ry)
+                time.sleep(0.025)
+                pwa_send_keys("{F2}{HOME}+{END}^c{ESC}", pause=0.006)
+                time.sleep(0.025)
+                raw_txt = (_clip_read() or "").strip()
+                if raw_txt.lstrip("-").isdigit():
+                    coords[key_nm] = int(raw_txt)
+        finally:
+            _clip_write(saved_clip)
+
+        if len(coords) < 4:
+            return {"ok": False, "error": f"Incomplete geometry readback: {coords}"}
         return {
             "ok": True,
-            "left": int(left),
-            "top": int(top),
-            "width": int(width),
-            "height": int(height),
+            "x": coords["left"],
+            "y": coords["top"],
+            "left": coords["left"],
+            "top": coords["top"],
+            "width": coords["width"],
+            "height": coords["height"],
+            "right": coords["left"] + coords["width"],
+            "bottom": coords["top"] + coords["height"],
         }
 
     def close_floating_property_panes(self, main_handle: int, pid: int) -> list[str]:
@@ -2725,21 +3185,98 @@ class WindowsUIABackend(UIABackend):
         snap_to_grid: bool | None = None,
         display_grid: bool | None = None,
     ) -> dict[str, Any]:
-        """Idempotently set View -> Snap Objects to Grid (40194) and Display Grid (40193)."""
+        """Idempotently set View -> Snap Objects to Grid (40194) and Display Grid (40193) via EA9's MFC View Toolbar (cid=269)."""
         if not self._user32 or not main_handle:
             return {"snap_to_grid": snap_to_grid, "display_grid": display_grid}
 
-        def _refresh_menu_states() -> int:
-            hmenu = int(self._user32.GetMenu(int(main_handle)) or 0)
-            if hmenu:
-                cnt = int(self._user32.GetMenuItemCount(hmenu))
-                for i in range(cnt):
-                    sub = int(self._user32.GetSubMenu(hmenu, i) or 0)
-                    if sub:
-                        self._send_msg_timeout(int(main_handle), self.WM_INITMENUPOPUP, sub, i)
-            return hmenu
+        class _POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
-        hmenu = _refresh_menu_states()
+        def _locate_view_toolbar() -> int:
+            for ch_h, ch_cls, ch_cid in self._enum_child_hwnds(main_handle):
+                if ch_cid == 269 and "toolbar" in ch_cls.lower() and self._user32.IsWindowVisible(ch_h):
+                    return ch_h
+            return 0
+
+        tb_h = _locate_view_toolbar()
+        if not tb_h:
+            self.post_menu_command(main_handle, 40201)  # View -> Toolbar -> View
+            time.sleep(0.20)
+            tb_h = _locate_view_toolbar()
+
+        def _read_toolbar_269_states() -> tuple[bool, bool] | None:
+            if not tb_h:
+                return None
+            saved_pt = _POINT()
+            has_pt = bool(self._user32.GetCursorPos(ctypes.byref(saved_pt)))
+            rc_tb = _RECT()
+            if not self._user32.GetWindowRect(tb_h, ctypes.byref(rc_tb)):
+                return None
+            moved = False
+            if (
+                has_pt
+                and (rc_tb.left - 8 <= saved_pt.x <= rc_tb.right + 8)
+                and (rc_tb.top - 8 <= saved_pt.y <= rc_tb.bottom + 8)
+            ):
+                self._user32.SetCursorPos(max(0, rc_tb.left - 30), max(0, rc_tb.top - 30))
+                moved = True
+                time.sleep(0.06)
+            try:
+                pw_bytes = self._capture_print_window(main_handle)
+                if not pw_bytes:
+                    return None
+                from PIL import Image
+
+                mrc = _RECT()
+                if not self._user32.GetWindowRect(int(main_handle), ctypes.byref(mrc)):
+                    return None
+                scale = self.get_window_dpi_scale(main_handle)
+                lx0 = int(round((rc_tb.left - mrc.left) / scale))
+                ly0 = int(round((rc_tb.top - mrc.top) / scale))
+                im = Image.open(io.BytesIO(pw_bytes)).convert("RGB")
+                if lx0 + 80 >= im.width or ly0 + 10 >= im.height:
+                    return None
+                r1, _g1, b1 = im.getpixel((lx0 + 40, ly0 + 4))
+                r2, _g2, b2 = im.getpixel((lx0 + 67, ly0 + 4))
+                disp_on = r1 >= 220 and (r1 - b1) >= 40
+                snap_on = r2 >= 220 and (r2 - b2) >= 40
+                return (disp_on, snap_on)
+            except Exception:
+                return None
+            finally:
+                if moved and has_pt:
+                    self._user32.SetCursorPos(saved_pt.x, saved_pt.y)
+
+        cur_states = _read_toolbar_269_states()
+        if cur_states is not None:
+            before_disp, before_snap = cur_states
+            cur_disp, cur_snap = cur_states
+            toggled: list[str] = []
+            if display_grid is not None and cur_disp != bool(display_grid):
+                self.post_menu_command(main_handle, 40193)
+                toggled.append("display_grid")
+                time.sleep(0.14)
+                refreshed = _read_toolbar_269_states()
+                if refreshed is not None:
+                    cur_disp, cur_snap = refreshed
+            if snap_to_grid is not None and cur_snap != bool(snap_to_grid):
+                self.post_menu_command(main_handle, 40194)
+                toggled.append("snap_to_grid")
+                time.sleep(0.14)
+                refreshed = _read_toolbar_269_states()
+                if refreshed is not None:
+                    cur_disp, cur_snap = refreshed
+            final_states = _read_toolbar_269_states() or (cur_disp, cur_snap)
+            after_dict = {"display_grid": bool(final_states[0]), "snap_to_grid": bool(final_states[1])}
+            return {
+                "snap_to_grid": after_dict["snap_to_grid"],
+                "display_grid": after_dict["display_grid"],
+                "before": {"display_grid": bool(before_disp), "snap_to_grid": bool(before_snap)},
+                "after": after_dict,
+                "toggled": toggled,
+            }
+
+        hmenu = int(self._user32.GetMenu(int(main_handle)) or 0)
         for want, cmd_id in ((snap_to_grid, 40194), (display_grid, 40193)):
             if want is None or not hmenu:
                 continue
@@ -2748,10 +3285,8 @@ class WindowsUIABackend(UIABackend):
             if is_checked != bool(want):
                 self.post_menu_command(main_handle, cmd_id)
                 time.sleep(0.10)
-                hmenu = _refresh_menu_states()
-
-        s_snap = bool(int(self._user32.GetMenuState(hmenu, 40194, 0)) & self.MF_CHECKED) if hmenu else False
-        s_grid = bool(int(self._user32.GetMenuState(hmenu, 40193, 0)) & self.MF_CHECKED) if hmenu else False
+        s_snap = bool(int(self._user32.GetMenuState(hmenu, 40194, 0)) & self.MF_CHECKED) if hmenu else bool(snap_to_grid)
+        s_grid = bool(int(self._user32.GetMenuState(hmenu, 40193, 0)) & self.MF_CHECKED) if hmenu else bool(display_grid)
         return {"snap_to_grid": s_snap, "display_grid": s_grid}
 
     def _capture_print_window(self, handle: int) -> bytes | None:
@@ -2947,6 +3482,88 @@ class WindowsUIABackend(UIABackend):
             pwa_send_keys("{ENTER}", pause=0.01)
         time.sleep(0.10)
         return {"ok": True, "selected": target}
+
+    def read_win32_listview_table(self, lv_handle: int, pid: int, *, ncols: int = 7) -> list[list[str]]:
+        """Read rows x ncols strings from a 32-bit EA-PGM.exe Win32 SysListView32 via cross-process LVM_GETITEMTEXTW (<2 ms)."""
+        if not self._user32 or not self._kernel32 or not lv_handle:
+            return []
+        import struct
+
+        cnt = self._send_msg_timeout(lv_handle, self.LVM_GETITEMCOUNT, 0, 0)
+        if cnt <= 0:
+            return []
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_uint32]
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.VirtualAllocEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+        k32.VirtualAllocEx.restype = ctypes.c_void_p
+        k32.VirtualFreeEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+        k32.WriteProcessMemory.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+        k32.ReadProcessMemory.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+
+        hp = k32.OpenProcess(0x0008 | 0x0010 | 0x0020, False, int(pid))
+        if not hp:
+            return []
+        try:
+            mem = k32.VirtualAllocEx(hp, None, 4096, 0x3000, 0x04)
+            if not mem:
+                return []
+            try:
+                str_ptr = int(mem) + 128
+                rows: list[list[str]] = []
+                written = ctypes.c_size_t(0)
+                for r in range(cnt):
+                    cells: list[str] = []
+                    for c in range(ncols):
+                        lvitem32 = struct.pack("<IIIIIII", 0x0001, r, c, 0, 0, str_ptr & 0xFFFFFFFF, 512) + b"\x00" * 36
+                        buf = ctypes.create_string_buffer(lvitem32)
+                        k32.WriteProcessMemory(hp, ctypes.c_void_p(int(mem)), buf, len(lvitem32), ctypes.byref(written))
+                        self._send_msg_timeout(lv_handle, 0x1073, r, int(mem))  # LVM_GETITEMTEXTW
+                        out_buf = ctypes.create_unicode_buffer(512)
+                        k32.ReadProcessMemory(hp, ctypes.c_void_p(str_ptr), out_buf, 1024, ctypes.byref(written))
+                        cells.append(out_buf.value)
+                    rows.append(cells)
+                return rows
+            finally:
+                k32.VirtualFreeEx(hp, ctypes.c_void_p(int(mem)), 0, 0x8000)
+        finally:
+            k32.CloseHandle(hp)
+
+    def list_navigation_screens_detailed(self, main_handle: int, pid: int) -> list[dict[str, Any]]:
+        """Read detailed screen table (number, name, background_screen, is_startup, memory_size, modified) from SysListView32 cid=106 (<2 ms)."""
+        for ch_h, ch_cls, ch_cid in self._enum_child_hwnds(main_handle):
+            if ch_cls == "SysListView32" and ch_cid == 106:
+                rows = self.read_win32_listview_table(ch_h, pid, ncols=7)
+                if rows:
+                    out: list[dict[str, Any]] = []
+                    for idx, cells in enumerate(rows):
+                        raw_num = cells[0].strip() if len(cells) > 0 else ""
+                        if not raw_num.lstrip("#").isdigit():
+                            continue
+                        snum = int(raw_num.lstrip("#"))
+                        sname = cells[1].strip() if len(cells) > 1 else ""
+                        bg_num_s = cells[2].strip() if len(cells) > 2 else ""
+                        bg_name = cells[3].strip() if len(cells) > 3 else ""
+                        startup_s = cells[4].strip() if len(cells) > 4 else ""
+                        mem_s = cells[5].strip() if len(cells) > 5 else ""
+                        mod_s = cells[6].strip() if len(cells) > 6 else ""
+                        out.append(
+                            {
+                                "screen_number": snum,
+                                "name": sname,
+                                "raw": f"{snum} - {sname}",
+                                "index": idx,
+                                "background_screen": int(bg_num_s) if bg_num_s.isdigit() else None,
+                                "background_screen_name": bg_name or None,
+                                "is_startup": "startup" in startup_s.lower(),
+                                "memory_size": mem_s or None,
+                                "modified": mod_s or None,
+                            }
+                        )
+                    if out:
+                        return out
+        return self.list_navigation_screens(main_handle, pid)
 
     def list_navigation_screens(self, main_handle: int, pid: int) -> list[dict[str, Any]]:
         """Read all screens ('1 - Main Screen', ...) from EA9's Navigation pane SysListView32 (aid=105)."""
@@ -3322,6 +3939,59 @@ class MockUIABackend(UIABackend):
                 title="Rename Screen",
                 class_name="#32770",
             )
+        elif command_id == 40404:  # Panel Manager
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100510,
+                title="Panel Manager",
+                class_name="#32770",
+            )
+        elif command_id == 40406:  # Configure Password
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100511,
+                title="Configure Password",
+                class_name="WindowsForms10.Window.8.app.0.3ce0bb8",
+            )
+        elif command_id == 40407:  # Language
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100512,
+                title="Language",
+                class_name="WindowsForms10.Window.8.app.0.3ce0bb8",
+            )
+        elif command_id == 40248:  # Clock Source
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100513,
+                title="Clock Source",
+                class_name="WindowsForms10.Window.8.app.0.3ce0bb8",
+            )
+        elif command_id == 40408:  # Alarm Log Protection
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100514,
+                title="Alarm Log Protection",
+                class_name="WindowsForms10.Window.8.app.0.3ce0bb8",
+            )
+        elif command_id == 40551:  # Auto Save and Backup
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100515,
+                title="Auto Save and Backup",
+                class_name="WindowsForms10.Window.8.app.0.3ce0bb8",
+            )
+        elif command_id == 40401:  # Recipe Database
+            self.active_dialog = WindowInfo(
+                pid=6810,
+                handle=100516,
+                title="Recipe Database",
+                class_name="WindowsForms10.Window.8.app.0.3ce0bb8",
+            )
+        elif command_id == 40363 and self.main_window:  # Close Project
+            self.main_window.title = "C-more Programming Software (Ver6.81)"
+        elif command_id == 57665:  # Exit
+            self.main_window = None
         elif 50001 <= command_id <= 50300:
             self.pending_object_cmd = command_id
         return True
@@ -3344,6 +4014,13 @@ class MockUIABackend(UIABackend):
         max_controls: int = 120,
         control_type_filter: str | None = None,
     ) -> list[dict[str, Any]]:
+        if handle == 100510:  # Panel Manager
+            return [
+                {"depth": 2, "control_type": "TreeItem", "name": "Panel(EA9-T10CL)", "automation_id": "", "class_name": "", "handle": 0, "is_visible": True, "is_enabled": True, "center_x": 520, "center_y": 320, "rel_center_x": 80, "rel_center_y": 60, "rect": {"left": 480, "top": 310, "right": 600, "bottom": 330}},
+                {"depth": 2, "control_type": "TreeItem", "name": "Ethernet", "automation_id": "", "class_name": "", "handle": 0, "is_visible": True, "is_enabled": True, "center_x": 520, "center_y": 350, "rel_center_x": 80, "rel_center_y": 90, "rect": {"left": 480, "top": 340, "right": 600, "bottom": 360}},
+                {"depth": 3, "control_type": "TreeItem", "name": "DEV001", "automation_id": "", "class_name": "", "handle": 0, "is_visible": True, "is_enabled": True, "center_x": 540, "center_y": 380, "rel_center_x": 100, "rel_center_y": 120, "rect": {"left": 500, "top": 370, "right": 600, "bottom": 390}},
+                {"depth": 2, "control_type": "TreeItem", "name": "COM Port1", "automation_id": "", "class_name": "", "handle": 0, "is_visible": True, "is_enabled": True, "center_x": 520, "center_y": 410, "rel_center_x": 80, "rel_center_y": 150, "rect": {"left": 480, "top": 400, "right": 600, "bottom": 420}},
+            ]
         if handle == 100504:  # Screen Option
             return [
                 {
@@ -3501,6 +4178,10 @@ class MockUIABackend(UIABackend):
 
     def click_screen(self, x: int, y: int, *, double: bool = False, right: bool = False) -> None:
         self.clicks_log.append({"type": "screen", "x": x, "y": y, "double": double, "right": right})
+        if double and self.main_window and getattr(self, "_pending_nav_screen", None) is not None:
+            snum = int(self._pending_nav_screen)
+            self.main_window.title = f"C-more Programming Software (Ver6.81) - [demo_ea9.eap9 - #{snum} Screen {snum}]"
+            self._pending_nav_screen = None
         if self.pending_object_cmd is not None and self.simulate_drop_opens_dialog and self.active_dialog is None:
             self.active_dialog = WindowInfo(
                 pid=6810,
@@ -3529,6 +4210,10 @@ class MockUIABackend(UIABackend):
         index: int | None = None,
     ) -> dict[str, Any] | None:
         label = name or name_prefix or f"item_{index or 0}"
+        if name_prefix:
+            m = re.match(r"^#?(\d+)\s*-", name_prefix.strip())
+            if m:
+                self._pending_nav_screen = int(m.group(1))
         return {
             "index": index or 0,
             "name": label,
@@ -3578,10 +4263,11 @@ class MockUIABackend(UIABackend):
         dialog_handle: int,
         *,
         device_name: str | None = None,
+        use_file_devices: bool = False,
     ) -> dict[str, Any]:
         if self.active_dialog and self.active_dialog.handle == dialog_handle:
             self.active_dialog = None
-        return {"ok": True, "selected_device": device_name}
+        return {"ok": True, "selected_device": "<FROM_CSV>" if use_file_devices else device_name}
 
     def get_window_dpi_scale(self, handle: int) -> float:
         return 2.5
@@ -3597,9 +4283,16 @@ class MockUIABackend(UIABackend):
         snap_to_grid: bool | None = None,
         display_grid: bool | None = None,
     ) -> dict[str, Any]:
-        return {
-            "snap_to_grid": False if snap_to_grid is None else bool(snap_to_grid),
+        after_dict = {
             "display_grid": False if display_grid is None else bool(display_grid),
+            "snap_to_grid": False if snap_to_grid is None else bool(snap_to_grid),
+        }
+        return {
+            "snap_to_grid": after_dict["snap_to_grid"],
+            "display_grid": after_dict["display_grid"],
+            "before": {"display_grid": False, "snap_to_grid": False},
+            "after": after_dict,
+            "toggled": [],
         }
 
     def pick_ea9_color_swatch(self, main_handle: int, pid: int, swatch_index: int) -> bool:
@@ -3611,13 +4304,65 @@ class MockUIABackend(UIABackend):
         main_handle: int,
         pid: int,
         *,
-        left: int,
-        top: int,
-        width: int,
-        height: int,
+        left: int | None = None,
+        top: int | None = None,
+        width: int | None = None,
+        height: int | None = None,
     ) -> dict[str, Any]:
         self.combo_log.append({"property_list_geom": [left, top, width, height]})
-        return {"ok": True, "left": left, "top": top, "width": width, "height": height}
+        out: dict[str, Any] = {"ok": True}
+        if left is not None:
+            out["left"] = left
+        if top is not None:
+            out["top"] = top
+        if width is not None:
+            out["width"] = width
+        if height is not None:
+            out["height"] = height
+        return out
+
+    def read_selected_object_geometry_via_property_list(
+        self,
+        main_handle: int,
+        pid: int,
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "x": 20,
+            "y": 60,
+            "left": 20,
+            "top": 60,
+            "width": 120,
+            "height": 64,
+            "right": 140,
+            "bottom": 124,
+        }
+
+    def list_navigation_screens_detailed(self, main_handle: int, pid: int) -> list[dict[str, Any]]:
+        return [
+            {
+                "screen_number": 1,
+                "name": "Main Screen",
+                "raw": "1 - Main Screen",
+                "index": 0,
+                "background_screen": None,
+                "background_screen_name": None,
+                "is_startup": True,
+                "memory_size": "1.2 KB",
+                "modified": "2026-12-27",
+            },
+            {
+                "screen_number": 2,
+                "name": "Alarms",
+                "raw": "2 - Alarms",
+                "index": 1,
+                "background_screen": 1,
+                "background_screen_name": "Main Screen",
+                "is_startup": False,
+                "memory_size": "0.9 KB",
+                "modified": "2026-12-27",
+            },
+        ]
 
     def close_floating_property_panes(self, main_handle: int, pid: int) -> list[str]:
         return []

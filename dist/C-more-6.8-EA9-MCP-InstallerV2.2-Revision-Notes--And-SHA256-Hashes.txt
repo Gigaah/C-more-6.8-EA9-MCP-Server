@@ -1,34 +1,81 @@
 ================================================================================
 C-MORE PROGRAMMING SOFTWARE VER 6.8 (EA9 SERIES) MCP SERVER (WINDOWS 11)
-INSTALLER V2.1 -- REVISION NOTES HISTORY & SHA-256 HASHES
+INSTALLER V2.2 -- REVISION NOTES HISTORY & SHA-256 HASHES
 ================================================================================
 Release Date      : 2026-12-27
-Current Version   : V2.1 (Package v2.1.0 -- 74 Tools, 4 Resources, 3 Prompts)
-Installer File    : C-more-6.8-EA9-MCP-InstallerV2.1.cmd
+Current Version   : V2.2 (Package v2.2.0 -- 85 Tools, 4 Resources, 3 Prompts)
+Installer File    : C-more-6.8-EA9-MCP-InstallerV2.2.cmd
 Privilege Model   : Standard User (Medium Integrity / Zero UAC Elevation Required)
 Target Platform   : Windows 11 (64-bit) + AutomationDirect C-more Ver 6.8 (EA9)
 Coexistence       : Installs to %LOCALAPPDATA%\C-more-EA9-Programmer-MCP as
                     'cmore-ea9-programmer' (HTTP port 8767) alongside EA7 & BRX
 ================================================================================
 
-CURRENT RELEASE (V2.1) SHA-256 CHECKSUMS
+CURRENT RELEASE (V2.2) SHA-256 CHECKSUMS
 ----------------------------------------
-1cbe0805f8e59a56a5064dc58b41ceeb9f25ec6115fc19dd5b60f55e6dd9948a  C-more-6.8-EA9-MCP-InstallerV2.1.cmd
-  File Size                  : 223,970 bytes
-  Embedded Payload SHA-256   : 26a1b562de9c65e2b10c25265740087bfa3aad28197e82513339422eb5a6f9e6
-  Embedded Payload Size      : 162,011 bytes (27 bundled files)
+7fadd1cff352a2bb6786b911cc363dc911bea26cd9b340ce0a1c2ebf76ab67c9  C-more-6.8-EA9-MCP-InstallerV2.2.cmd
+  File Size                  : 275,712 bytes
+  Embedded Payload SHA-256   : 2a28d2e99ec4e65423f1dbbc103f4b32c136e972426b7f07692e77ca1d93959d
+  Embedded Payload Size      : 199,823 bytes (27 bundled files)
 
 Windows PowerShell Verification Command:
-  Get-FileHash .\C-more-6.8-EA9-MCP-InstallerV2.1.cmd -Algorithm SHA256
+  Get-FileHash .\C-more-6.8-EA9-MCP-InstallerV2.2.cmd -Algorithm SHA256
 
 Packaging Note (V1.0+):
   No separate .zip archive is generated because the single-file self-extracting
-  installer (C-more-6.8-EA9-MCP-InstallerV2.1.cmd) already embeds and SHA-256
+  installer (C-more-6.8-EA9-MCP-InstallerV2.2.cmd) already embeds and SHA-256
   verifies the complete archive automatically before launching SmartInstaller.ps1.
 
 ================================================================================
-COMPLETE REVISION HISTORY (V1.0 -> V2.1)
+COMPLETE REVISION HISTORY (V1.0 -> V2.2)
 ================================================================================
+
+--------------------------------------------------------------------------------
+VERSION 2.2 (2026-12-27) -- Multi-Agent Audit Patches & 11 New Subsystems (85 Tools)
+--------------------------------------------------------------------------------
+File Names & SHA-256 Hashes:
+  * C-more-6.8-EA9-MCP-InstallerV2.2.cmd (275,712 bytes)
+      SHA-256          : 7fadd1cff352a2bb6786b911cc363dc911bea26cd9b340ce0a1c2ebf76ab67c9
+      Embedded Payload : 2a28d2e99ec4e65423f1dbbc103f4b32c136e972426b7f07692e77ca1d93959d
+  * C-more-6.8-EA9-MCP-InstallerV2.2-Revision-Notes--And-SHA256-Hashes.txt
+  * Standalone .zip    : Not generated (single-file .cmd only)
+
+Patched Findings & New Subsystems in V2.2 (74 -> 85 Tools, Live-Verified on EA9 v6.81):
+  1. Fixed View Toolbar Grid Toggles & Project-Wide Tag Inventory:
+     - cmore_set_grid_options reads live View Toolbar (cid=269) Office2007
+       checked-button pixel state (Display Grid 40193 & Snap to Grid 40194) so
+       toggle calls are 100% deterministic despite MFC CMFCToolBar GetMenu()==0.
+     - cmore_get_project_diagnostics reads project-wide Tag Name Database (40396)
+       inventory alongside active-screen Tag Cross Reference (40395), and
+       cmore_export_tag_database now defaults to with_unused=True.
+  2. Fixed Mixed <INTERNAL>/PLC Tag Import, CLICK/Do-more Bridges & XLS Validation:
+     - cmore_import_tag_database uses radioButton_Device_All for mixed <INTERNAL>
+       + PLC CSVs (with automatic staging remap when device_name overrides CSV).
+     - Added native CLICK protocols 113 (Ethernet) & 107 (Serial) while
+       translating CLICK addresses to 6-digit 1-origin Modbus (100001/400001)
+       for Modbus 211/200; fixed Do-more 2511 nickname preservation ('TimerAcc')
+       and case-insensitive DataType aliases (FLOAT_PT_32/REAL/BOOL/DINT/INT).
+     - Added case-insensitive Event XLS mode='all' action types + ValueError on
+       unknown actions, FTP/Mail Address Book ip/folder aliases + non-empty
+       validation, and Recipe CSV positional row lists & case-insensitive dicts.
+  3. Fixed Screen Management, Keypad Mode Recovery, Multi-Tag/Bitmap Objects & Sim:
+     - cmore_manage_screen(action='new') sets explicit screen_number (Edit 1311/
+       Spin 1313) & description (Edit 1314); cmore_switch_screen auto-exits
+       Define Keypad mode (#11000+) and verifies exact screen activation.
+     - Fixed literal '\\n' multiline caption unescaping, Rectangle FillOff
+       swatch, Multi-State Text Indicator state 0 & BlankMessage default,
+       Calendar (50231 Date mode), Screen Selector tagless validation, Static/
+       Dynamic Bitmap image_path, all dual/multi-tag objects, partial x/y/w/h
+       modify_screen_object moves, auto-tiled EA-Run.exe Simulator screenshots,
+       rich Pydantic MCP item schemas, and all 11 live panel safety interlocks.
+  4. Added 11 New Zero-Touch Tools (85 Total):
+     - cmore_configure_passwords (40406), cmore_manage_plc_devices (DEV002+/
+       Serial), cmore_configure_languages (40407), cmore_configure_clock_and_
+       protection (40248/40408/40551), cmore_configure_data_logging (40404/
+       40635), cmore_manage_recipe_sheets (40401), cmore_inspect_screen_objects
+       (1px geometry + overlap check), cmore_arrange_screen_objects (align/
+       distribute/group/copy_to_screen), cmore_manage_libraries (sound/graphic/
+       object/screen), cmore_audit_project, and cmore_close_project.
 
 --------------------------------------------------------------------------------
 VERSION 2.1 (2026-12-27) -- 100% Zero-Touch 74/74 Live Verification Hardening

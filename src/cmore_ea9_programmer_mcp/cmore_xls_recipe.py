@@ -274,6 +274,64 @@ EVENT_EOR_SENTINEL = "End Of Record (DO NOT MODIFY THIS ROW)"
 EVENT_DO_NOT_MODIFY = "_DO NOT MODIFY THIS ROW_"
 _STARS_256 = "*" * 256
 
+_EVENT_ACTION_TYPE_ALIASES: dict[str, str] = {
+    "alarm": "Alarm",
+    "tag": "Tag",
+    "tag_write": "Tag",
+    "writetag": "Tag",
+    "write_tag": "Tag",
+    "tagcopy": "TagCopy",
+    "tag_copy": "TagCopy",
+    "copy_tag": "TagCopy",
+    "sound": "Sound",
+    "audio": "Sound",
+    "screencapture": "ScreenCapture",
+    "screen_capture": "ScreenCapture",
+    "capture": "ScreenCapture",
+    "mail": "Mail",
+    "email": "Mail",
+    "e_mail": "Mail",
+    "ftp": "FTP",
+    "backlight": "Backlight",
+    "screenchange": "ScreenChange",
+    "screen_change": "ScreenChange",
+    "change_screen": "ScreenChange",
+    "messagebox": "MessageBox",
+    "message_box": "MessageBox",
+    "popup_message": "MessageBox",
+    "math": "Math",
+}
+
+VALID_EVENT_ACTION_TYPES: tuple[str, ...] = (
+    "Alarm",
+    "Tag",
+    "TagCopy",
+    "Sound",
+    "ScreenCapture",
+    "Mail",
+    "FTP",
+    "Backlight",
+    "ScreenChange",
+    "MessageBox",
+    "Math",
+)
+
+
+def normalize_event_action_type(raw_action: Any) -> str:
+    """Normalize and validate an EA9 Event Manager action_type across all 11 supported EA9 action types."""
+    if raw_action is None or not str(raw_action).strip():
+        return "Alarm"
+    s = str(raw_action).strip()
+    if s in VALID_EVENT_ACTION_TYPES:
+        return s
+    key = s.lower().replace("-", "_").replace(" ", "_")
+    if key in _EVENT_ACTION_TYPE_ALIASES:
+        return _EVENT_ACTION_TYPE_ALIASES[key]
+    raise ValueError(
+        f"Unrecognized EA9 Event Manager action_type {raw_action!r}. "
+        f"Valid action_type values: {', '.join(VALID_EVENT_ACTION_TYPES)}."
+    )
+
 
 class _GridCollector:
     """In-memory 2D cell collector mirroring `ws.write(r, c, val)` for `_write_workbook_jet_or_xlwt`."""
@@ -416,8 +474,14 @@ def generate_event_xls(
         row_cursor = 2
         for idx, ev in enumerate(events, start=1):
             ev_no = str(ev.get("event_no", ev.get("EventNo", idx)))
-            ev_name = str(ev.get("event_name", ev.get("EventName", f"Alarm_{idx}")))
-            tag_name = str(ev.get("tag_name", ev.get("TagName", "")))
+            ev_name = str(ev.get("event_name", ev.get("EventName", ev.get("name", ev.get("Name", f"Alarm_{idx}")))))
+            tag_name = str(
+                ev.get("tag_name", ev.get("TagName", ev.get("trigger_tag", ev.get("tag", ""))))
+            )
+            if not (ev.get("week") or ev.get("Week")) and not tag_name.strip():
+                raise ValueError(
+                    f"Event[{idx}] ({ev_name!r}): Simple(Alarm) event requires 'tag_name' (or alias 'trigger_tag'/'tag') or a scheduled 'week'."
+                )
             dtype = normalize_event_tag_dtype(ev.get("tag_data_type", ev.get("TagDataType", ev.get("data_type", "D"))))
             alarm_state = str(ev.get("alarm_state", ev.get("AlarmState", ev.get("state", "ON")))).upper()
             limit_min = str(ev.get("limit_min", ev.get("LimitMin", "0")))
@@ -426,7 +490,10 @@ def generate_event_xls(
             txt1 = str(
                 ev.get(
                     "alarm_text",
-                    ev.get("text", ev.get("Text1", ev.get("message_text", ev_name))),
+                    ev.get(
+                        "alarm_message",
+                        ev.get("message", ev.get("text", ev.get("Text1", ev.get("message_text", ev_name)))),
+                    ),
                 )
             )
             ws.write(row_cursor, 0, ev_no)
@@ -469,7 +536,7 @@ def generate_event_xls(
         for idx, ev in enumerate(events, start=1):
             ev_num = int(ev.get("event_no", ev.get("EventNo", idx)))
             ev_type = str(ev.get("event_type", ev.get("EventType", "EventTag")))
-            ev_name = str(ev.get("event_name", ev.get("EventName", f"Event_{ev_num}")))
+            ev_name = str(ev.get("event_name", ev.get("EventName", ev.get("name", ev.get("Name", f"Event_{ev_num}")))))
 
             ws.write(row_cursor, 0, f"{ev_num}-00")
             ws.write(row_cursor, 1, ev_type)
@@ -496,7 +563,7 @@ def generate_event_xls(
                 col = 5
                 for ci in range(min(4, len(conds))):
                     cd = conds[ci]
-                    ws.write(row_cursor, col, str(cd.get("tag_name", "")))
+                    ws.write(row_cursor, col, str(cd.get("tag_name", cd.get("tag", ""))))
                     ws.write(row_cursor, col + 1, normalize_event_tag_dtype(cd.get("tag_data_type", "D")))
                     ws.write(row_cursor, col + 2, str(cd.get("alarm_state", "ON")).upper())
                     ws.write(row_cursor, col + 3, str(cd.get("limit_min", "0")))
@@ -504,7 +571,10 @@ def generate_event_xls(
                     col += 5
             else:
                 # Default EventTag
-                ws.write(row_cursor, 3, str(ev.get("tag_name", ev.get("TagName", "SYS BIT ON"))))
+                ev_tag = str(
+                    ev.get("tag_name", ev.get("TagName", ev.get("trigger_tag", ev.get("tag", "SYS BIT ON"))))
+                )
+                ws.write(row_cursor, 3, ev_tag)
                 ws.write(
                     row_cursor,
                     4,
@@ -516,11 +586,14 @@ def generate_event_xls(
             row_cursor += 1
 
             actions = list(ev.get("actions") or [])
-            if not actions and (ev.get("alarm_text") or ev.get("text") or ev.get("Text1")):
+            if not actions and any(ev.get(k) for k in ("alarm_text", "alarm_message", "message", "text", "Text1")):
                 actions = [
                     {
                         "action_type": "Alarm",
-                        "text": ev.get("alarm_text", ev.get("text", ev.get("Text1", ev_name))),
+                        "text": ev.get(
+                            "alarm_text",
+                            ev.get("alarm_message", ev.get("message", ev.get("text", ev.get("Text1", ev_name)))),
+                        ),
                         "log": ev.get("log", True),
                         "confirmation": ev.get("confirmation", False),
                         "text_color": ev.get("text_color", 0),
@@ -531,13 +604,22 @@ def generate_event_xls(
                 ]
 
             for act_idx, act in enumerate(actions, start=1):
-                atype = str(act.get("action_type", act.get("type", "Alarm")))
+                atype = normalize_event_action_type(act.get("action_type", act.get("type", "Alarm")))
                 ws.write(row_cursor, 0, f"{ev_num}-{act_idx:02d}")
                 ws.write(row_cursor, 1, atype)
                 ws.write(row_cursor, 2, _bool_str(act.get("valid", True), True))
 
                 if atype == "Alarm":
-                    ws.write(row_cursor, 3, str(act.get("text", act.get("alarm_text", act.get("Text1", ev_name)))))
+                    ws.write(
+                        row_cursor,
+                        3,
+                        str(
+                            act.get(
+                                "text",
+                                act.get("alarm_text", act.get("alarm_message", act.get("message", act.get("Text1", ev_name)))),
+                            )
+                        ),
+                    )
                     for li in range(2, 10):
                         tv = act.get(f"text{li}", act.get(f"Text{li}"))
                         if tv:
@@ -552,7 +634,7 @@ def generate_event_xls(
                     ws.write(row_cursor, 19, _bool_str(act.get("back_blink", False), False))
                 elif atype == "Tag":
                     tdt = normalize_event_tag_dtype(act.get("tag_data_type", act.get("data_type", "D")))
-                    ws.write(row_cursor, 3, str(act.get("tag_name", "")))
+                    ws.write(row_cursor, 3, str(act.get("tag_name", act.get("tag", ""))))
                     ws.write(row_cursor, 4, tdt)
                     ws.write(row_cursor, 5, str(act.get("write_state", "ON")).upper())
                     ws.write(row_cursor, 6, str(act.get("write_value", act.get("value", "1"))))
@@ -921,9 +1003,25 @@ def generate_address_book_xls(
                 mail_id = int(raw_id)
             except (TypeError, ValueError):
                 mail_id = idx
+            mail_addr = str(
+                item.get(
+                    "mail_address",
+                    item.get(
+                        "email",
+                        item.get(
+                            "mail",
+                            item.get("to", item.get("recipient", item.get("address", item.get("MailAddress", "")))),
+                        ),
+                    ),
+                )
+            ).strip()
+            if not mail_addr:
+                raise ValueError(
+                    f"MailAddrBook entry[{idx}] requires a non-empty 'mail_address' (or alias 'email'/'address'/'to'). Got keys: {sorted(item.keys())}"
+                )
             ws.write(idx, 0, mail_id)
             ws.write(idx, 1, str(item.get("name", item.get("Name", f"Contact{idx}"))))
-            ws.write(idx, 2, str(item.get("mail_address", item.get("email", item.get("address", item.get("MailAddress", ""))))))
+            ws.write(idx, 2, mail_addr)
             ws.write(idx, 3, int(item.get("language", item.get("Language", 0))))
     else:
         sheet_nm = "FTPAddrBook"
@@ -955,19 +1053,38 @@ def generate_address_book_xls(
                     inferred_user_from_id = str(raw_generic_id)
 
             ftp_user = item.get("username", item.get("user", item.get("ID", inferred_user_from_id or "")))
+            srv_addr = str(
+                item.get(
+                    "server_address",
+                    item.get(
+                        "ip_address",
+                        item.get(
+                            "ip",
+                            item.get(
+                                "server_ip",
+                                item.get("hostname", item.get("host", item.get("address", item.get("ServerAddress", "")))),
+                            ),
+                        ),
+                    ),
+                )
+            ).strip()
+            if not srv_addr:
+                raise ValueError(
+                    f"FTPAddrBook entry[{idx}] requires a non-empty 'server_address' (or alias 'ip_address'/'ip'/'host'/'address'). Got keys: {sorted(item.keys())}"
+                )
+            ftp_path = str(
+                item.get(
+                    "path",
+                    item.get(
+                        "Path",
+                        item.get("folder", item.get("remote_path", item.get("directory", item.get("dir", "/")))),
+                    ),
+                )
+            )
             ws.write(idx, 0, ftp_id)
             ws.write(idx, 1, str(item.get("server_name", item.get("name", item.get("ServerName", f"FTPServer{idx}")))))
-            ws.write(
-                idx,
-                2,
-                str(
-                    item.get(
-                        "server_address",
-                        item.get("ip_address", item.get("host", item.get("address", item.get("ServerAddress", "")))),
-                    )
-                ),
-            )
-            ws.write(idx, 3, str(item.get("path", item.get("Path", "/"))))
+            ws.write(idx, 2, srv_addr)
+            ws.write(idx, 3, ftp_path)
             ws.write(idx, 4, _as_bool(item.get("pasv", item.get("PASV", True)), True))
             ws.write(idx, 5, _as_bool(item.get("anonymous", item.get("Anonymous", False)), False))
             ws.write(idx, 6, str(ftp_user))
@@ -1234,10 +1351,16 @@ _RECIPE_TYPE_MAP: dict[str, str] = {
 
 def generate_recipe_csv(
     columns: list[dict[str, Any] | str],
-    rows: list[dict[str, Any]],
+    rows: list[dict[str, Any] | list[Any] | tuple[Any, ...]],
     output_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Generate a C-more EA9 v6.8 UTF-16LE tab-delimited Recipe Sheet `.csv` file."""
+    """Generate a C-more EA9 v6.8 UTF-16LE tab-delimited Recipe Sheet `.csv` file.
+
+    Accepts each row either as:
+      - `{"name": "Grade_A", "BATCH_NAME": "ABS", "TEMP": 385}` (direct tag keys, case-insensitive),
+      - `{"name": "Grade_A", "values": {"BATCH_NAME": "ABS", "TEMP": 385}}` or `{"name": "Grade_A", "values": ["ABS", 385]}`, or
+      - positional `["Grade_A", "ABS", 385]` (or `["ABS", 385]` auto-named `Recipe1..N`).
+    """
     col_specs: list[tuple[str, str]] = []
     for col in columns:
         if isinstance(col, str):
@@ -1257,17 +1380,29 @@ def generate_recipe_csv(
     lines = ["\t".join(header_cells)]
 
     for r_idx, row in enumerate(rows, start=1):
-        rname = str(row.get("name", row.get("recipe_name", row.get("row_name", f"Recipe{r_idx}"))))
+        if isinstance(row, (list, tuple)):
+            if len(row) == len(col_specs) + 1:
+                rname = str(row[0])
+                vals: Any = list(row[1:])
+            else:
+                rname = f"Recipe{r_idx}"
+                vals = list(row)
+            row_ci: dict[str, Any] = {}
+        else:
+            rname = str(row.get("name", row.get("recipe_name", row.get("row_name", f"Recipe{r_idx}"))))
+            vals = row.get("values")
+            src_map = vals if isinstance(vals, dict) else row
+            row_ci = {str(k).lstrip("!").lower(): v for k, v in src_map.items()}
+
         rname_cell = rname if rname.startswith("'") else f"'{rname}"
-        vals = row.get("values")
         cells = [rname_cell]
         for c_idx, (tn, tc) in enumerate(col_specs):
             if isinstance(vals, list):
                 v = vals[c_idx] if c_idx < len(vals) else ""
             elif isinstance(vals, dict):
-                v = vals.get(tn, "")
+                v = vals.get(tn, row_ci.get(tn.lower(), ""))
             else:
-                v = row.get(tn, "")
+                v = row.get(tn, row_ci.get(tn.lower(), "")) if isinstance(row, dict) else ""
 
             if v is None or v == "":
                 cells.append("")
@@ -1378,6 +1513,52 @@ _CLICK_PREFIX_TO_CMORE: dict[str, tuple[str, int]] = {
 }
 
 _CLICK_ADDR_RE = re.compile(r"^(CTD|TXT|CT|SC|DS|DD|DH|DF|XD|YD|TD|SD|X|Y|C|T)(\d+)$", re.IGNORECASE)
+
+
+def click_address_to_modbus_1origin(address: str) -> str:
+    """Translate an AutomationDirect CLICK symbolic address ('X001', 'Y001', 'C1', 'DS1', 'DD1', 'DF1', 'TXT1') to 6-digit 1-origin Modbus addressing for ProtocolID 200/211."""
+    m = _CLICK_ADDR_RE.match(address.strip())
+    if not m:
+        return address.strip()
+    pref = m.group(1).upper()
+    num = int(m.group(2))
+    if pref == "X":
+        slot, pt = divmod(num, 100)
+        offset = (slot * 32 + pt) if slot >= 1 else pt
+        return f"{100000 + max(1, offset):06d}"
+    if pref == "Y":
+        slot, pt = divmod(num, 100)
+        offset = (slot * 32 + pt) if slot >= 1 else pt
+        return f"{8192 + max(1, offset):06d}"
+    if pref == "C":
+        return f"{16384 + max(1, num):06d}"
+    if pref == "T":
+        return f"{145056 + max(1, num):06d}"
+    if pref == "CT":
+        return f"{149152 + max(1, num):06d}"
+    if pref == "SC":
+        return f"{161440 + max(1, num):06d}"
+    if pref == "DS":
+        return f"{400000 + max(1, num):06d}"
+    if pref == "DD":
+        return f"{416385 + (max(1, num) - 1) * 2:06d}"
+    if pref == "DH":
+        return f"{424576 + max(1, num):06d}"
+    if pref == "DF":
+        return f"{428673 + (max(1, num) - 1) * 2:06d}"
+    if pref == "XD":
+        return f"{357345 + max(0, num) * 2:06d}"
+    if pref == "YD":
+        return f"{457857 + max(0, num) * 2:06d}"
+    if pref == "TD":
+        return f"{445056 + max(1, num):06d}"
+    if pref == "CTD":
+        return f"{449153 + (max(1, num) - 1) * 2:06d}"
+    if pref == "SD":
+        return f"{361440 + max(1, num):06d}"
+    if pref == "TXT":
+        return f"{436864 + (max(1, num) + 1) // 2:06d}"
+    return address.strip()
 
 
 def _infer_plc_tag_type(raw_type: str, address: str) -> tuple[str, int]:
@@ -1527,6 +1708,11 @@ def convert_plc_tags_to_cmore(
         used_names.add(tag_name.lower())
 
         dtype, dcount = _infer_plc_tag_type(raw_dt, raw_addr)
+        out_addr = (
+            click_address_to_modbus_1origin(raw_addr)
+            if int(eff_proto) in (200, 211) and _CLICK_ADDR_RE.match(raw_addr)
+            else raw_addr
+        )
         tags.append(
             CmoreTagRecord(
                 protocol_id=int(eff_proto),
@@ -1535,7 +1721,7 @@ def convert_plc_tags_to_cmore(
                 data_type=dtype,
                 data_count=dcount,
                 retentive=0,
-                address=raw_addr,
+                address=out_addr,
                 array_start=0,
                 array_end=0,
             )

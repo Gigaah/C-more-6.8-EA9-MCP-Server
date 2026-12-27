@@ -24,7 +24,7 @@ from mcp.client.stdio import stdio_client
 from .config import ServerConfig, discover_cmore_installation, is_process_elevated
 
 AUTOMATIONDIRECT_CMORE_URL = "https://www.automationdirect.com/c-more/ea9/software"
-EXPECTED_TOOL_COUNT = 74
+EXPECTED_TOOL_COUNT = 85
 EXPECTED_RESOURCE_COUNT = 4
 EXPECTED_PROMPT_COUNT = 3
 

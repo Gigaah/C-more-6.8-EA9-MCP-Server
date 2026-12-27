@@ -241,7 +241,7 @@ async def test_mcp_server_registration() -> None:
     prompts = await server.list_prompts()
     tool_names = {t.name for t in tools}
 
-    assert len(tools) == 74
+    assert len(tools) == 85
     assert "cmore_discover_environment" in tool_names
     assert "cmore_convert_domore_tags" in tool_names
     assert "cmore_convert_plc_tags" in tool_names
@@ -267,6 +267,33 @@ async def test_mcp_server_registration() -> None:
     assert "cmore_configure_plc_to_panel" in tool_names
     assert "cmore_clear_screen" in tool_names
     assert "cmore_set_grid_options" in tool_names
+    # V2.2 11 new tools
+    for v22_tool in (
+        "cmore_configure_passwords",
+        "cmore_manage_plc_devices",
+        "cmore_configure_languages",
+        "cmore_configure_clock_and_protection",
+        "cmore_configure_data_logging",
+        "cmore_manage_recipe_sheets",
+        "cmore_inspect_screen_objects",
+        "cmore_arrange_screen_objects",
+        "cmore_manage_libraries",
+        "cmore_audit_project",
+        "cmore_close_project",
+    ):
+        assert v22_tool in tool_names
+
+    # Verify Neon 3.4 fix: dict-array tools expose rich typed $defs/properties in JSON Schema
+    by_name = {t.name: t for t in tools}
+    for schema_tool in (
+        "cmore_generate_tag_csv",
+        "cmore_place_objects_batch",
+        "cmore_generate_event_xls",
+        "cmore_generate_address_book_xls",
+        "cmore_configure_passwords",
+    ):
+        js = by_name[schema_tool].inputSchema
+        assert "$defs" in js and len(js["$defs"]) >= 1
     assert len(resources) == 4
     assert len(prompts) == 3
 
@@ -648,3 +675,200 @@ def test_v2_controller_screen_object_crud_and_simulator_mock(tmp_path: Path) -> 
     assert sim_set["after"]["value"] == "1"
     sim_stop = ctrl.simulator_control("stop")
     assert sim_stop["ok"] is True
+
+
+def test_v22_patched_offline_generators_and_bridges(tmp_path: Path) -> None:
+    # 1. Case-insensitive & PLC alias DataType normalization
+    alias_tags = [
+        {"protocol_id": 2510, "device_name": "DEV001", "tag_name": "T_Float", "data_type": "FLOAT_PT_32", "address": "R0"},
+        {"protocol_id": 2510, "device_name": "DEV001", "tag_name": "T_Real", "data_type": "real", "address": "R1"},
+        {"protocol_id": 0, "device_name": "<INTERNAL>", "tag_name": "T_Bool", "data_type": "BOOL"},
+        {"protocol_id": 2510, "device_name": "DEV001", "tag_name": "T_Dint", "data_type": "DINT", "address": "D0"},
+        {"protocol_id": 0, "device_name": "<INTERNAL>", "tag_name": "T_Str", "data_type": "STRING", "data_count": 24},
+    ]
+    v_res = validate_tags(alias_tags)
+    assert v_res.valid is True
+    parsed_aliases = parse_tag_csv(generate_tag_csv(alias_tags))
+    assert [t.data_type for t in parsed_aliases] == [
+        "Floating_PT_32",
+        "Floating_PT_32",
+        "Discrete",
+        "Signed_int_32",
+        "ASCII_String",
+    ]
+
+    # 2. Do-more Symbolic 2511 nickname starting with 'Timer...' must NOT be dropped as a schema row
+    sym_timer_csv = "// NICKNAMES\nMyTimer.Acc,TimerAcc,SD,Accumulator\n"
+    sym_timer = convert_domore_doc_csv_to_cmore_tags(sym_timer_csv, protocol_id=2511, device_name="BRX_SYM")
+    assert sym_timer["converted_count"] == 1
+    assert sym_timer["tags"][0]["tag_name"] == "TimerAcc"
+    assert sym_timer["tags"][0]["address"] == "MyTimer.Acc"
+    assert sym_timer["tags"][0]["data_type"] == "Signed_int_32"
+
+    # 3. CLICK native 113 vs 1-origin 6-digit Modbus 211 translation
+    click_csv = "Address,Nickname,Data Type\nX001,Start_PB,Bit\nDS1,Set_Temp,INT\nDF1,Flow_GPM,FLOAT\n"
+    click_113 = convert_plc_tags_to_cmore(click_csv, plc_family="click", protocol_id=113, device_name="CLK_ETH")
+    assert click_113["protocol_id"] == 113
+    assert {t["tag_name"]: t["address"] for t in click_113["tags"]} == {
+        "Start_PB": "X001",
+        "Set_Temp": "DS1",
+        "Flow_GPM": "DF1",
+    }
+    click_211 = convert_plc_tags_to_cmore(click_csv, plc_family="click", protocol_id=211, device_name="CLK_MB")
+    assert click_211["protocol_id"] == 211
+    assert {t["tag_name"]: t["address"] for t in click_211["tags"]} == {
+        "Start_PB": "100001",
+        "Set_Temp": "400001",
+        "Flow_GPM": "428673",
+    }
+
+    # 4. Event XLS mode='all' lowercase action normalization & invalid action ValueError
+    evt_xls = tmp_path / "evt_norm.xls"
+    generate_event_xls(
+        [
+            {
+                "name": "LowercaseActionEvt",
+                "trigger_tag": "C1",
+                "actions": [
+                    {"action_type": "alarm", "message": "Fault!"},
+                    {"action_type": "tag", "tag_name": "V10", "write_value": "5"},
+                    {"action_type": "screen_change", "screen_change": 2},
+                ],
+            }
+        ],
+        evt_xls,
+        mode="all",
+    )
+    p_evt = parse_event_xls(evt_xls)
+    assert [a["action_type"] for a in p_evt["events"][0]["actions"]] == ["Alarm", "Tag", "ScreenChange"]
+
+    with pytest.raises(ValueError, match="Unrecognized EA9 Event Manager action_type"):
+        generate_event_xls(
+            [{"name": "BadEvt", "tag": "C1", "actions": [{"action_type": "BogusAction"}]}],
+            tmp_path / "bad_evt.xls",
+            mode="all",
+        )
+
+    # Event CSV aliases & empty-tag fail-fast
+    ecsv = generate_event_csv([{"name": "E1", "trigger_tag": "C0", "alarm_message": "Hi"}])
+    assert "E1" in ecsv and "C0" in ecsv
+    with pytest.raises(ValueError, match="requires a non-empty"):
+        generate_event_csv([{"name": "NoTagEvt"}])
+
+    # 5. Address Book ip/folder aliases & empty ServerAddress / MailAddress fail-fast
+    ftp_xls = tmp_path / "ftp_ip_folder.xls"
+    generate_address_book_xls(
+        [{"name": "NAS", "ip": "10.0.0.25", "folder": "/exports", "username": "op", "password": "secret"}],
+        ftp_xls,
+        book_type="ftp",
+    )
+    p_ftp = parse_address_book_xls(ftp_xls)
+    assert p_ftp["entries"][0]["ServerAddress"] == "10.0.0.25"
+    assert p_ftp["entries"][0]["Path"] == "/exports"
+
+    with pytest.raises(ValueError, match="requires a non-empty 'server_address'"):
+        generate_address_book_xls([{"name": "BrokenFTP"}], tmp_path / "bad_ftp.xls", book_type="ftp")
+    with pytest.raises(ValueError, match="requires a non-empty 'mail_address'"):
+        generate_address_book_xls([{"name": "BrokenMail"}], tmp_path / "bad_mail.xls", book_type="mail")
+
+    # 6. Recipe CSV positional row lists & case-insensitive dict keys
+    rec_out = tmp_path / "pos_recipe.csv"
+    generate_recipe_csv(
+        columns=[{"tag_name": "BATCH_CODE", "data_type": "ASCII_String"}, {"tag_name": "SET_TEMP", "data_type": "U16"}],
+        rows=[
+            ["Lot_101", "NYLON-6", 420],
+            {"name": "Lot_102", "values": {"batch_code": "PEEK", "set_temp": 510}},
+        ],
+        output_path=rec_out,
+    )
+    p_pos = parse_recipe_csv(rec_out)
+    assert p_pos["row_count"] == 2
+    assert p_pos["rows"][0] == {"name": "Lot_101", "values": {"BATCH_CODE": "NYLON-6", "SET_TEMP": 420}}
+    assert p_pos["rows"][1] == {"name": "Lot_102", "values": {"BATCH_CODE": "PEEK", "SET_TEMP": 510}}
+
+    # 7. Literal '\n' unescaping, Calendar -> 50231, and Screen Selector tagless validation
+    assert escape_pywinauto_keys(r"START\nOVEN", multiline=True) == "START{ENTER}OVEN"
+    assert CMORE_HMI_OBJECTS["Calendar"]["cmd_id"] == 50231
+    assert 113 in CMORE_PROTOCOLS and 107 in CMORE_PROTOCOLS
+
+
+def test_v22_safety_and_11_new_controller_tools_mock(tmp_path: Path) -> None:
+    cfg = ServerConfig(
+        backup_root=str(tmp_path / "b"),
+        audit_log_path=str(tmp_path / "a.jsonl"),
+        require_live_panel_confirmation=True,
+    )
+    safety = SafetyManager(cfg)
+    backend = MockUIABackend()
+    ctrl = CmoreController(cfg, safety, backend=backend)
+
+    # panel.information is read-only; all 5 newly guarded panel commands must block without confirm_live_panel=True
+    info_res = ctrl.run_menu_command("panel.information", confirm_live_panel=False, wait_for_dialog_seconds=0)
+    assert info_res["ok"] is True
+    for guarded_cmd in (
+        "panel.change_ip_name",
+        "panel.factory_reset",
+        "panel.reset_web_server",
+        "panel.web_server",
+        "panel.ftp_server",
+    ):
+        with pytest.raises(SafetyViolationError):
+            ctrl.run_menu_command(guarded_cmd, confirm_live_panel=False)
+
+    # Screen Selector does not require a tag_name, while multi-tag Indicator Button accepts tag_name + indicator_tag
+    dry = ctrl.place_objects_batch(
+        [
+            {"type": "Screen Selector", "x": 10, "y": 10, "w": 120, "h": 40},
+            {"type": "Calendar", "x": 140, "y": 10, "w": 160, "h": 36},
+            {"type": "Indicator Button", "x": 10, "y": 60, "w": 110, "h": 48, "tag": "C0", "indicator_tag": "C1"},
+            {"type": "Text Entry", "x": 140, "y": 60, "w": 160, "h": 36, "string_tag": "BATCH_STR"},
+        ],
+        dry_run=True,
+    )
+    assert dry["ok"] is True and dry["object_count"] == 4
+
+    # Partial modify_screen_object move (x, y only without width/height)
+    mv = ctrl.modify_screen_object("PushButton1", action="move", x=88, y=144)
+    assert mv["ok"] is True
+    assert mv["geometry"]["left"] == 88 and mv["geometry"]["top"] == 144
+
+    # Exercise all 11 new V2.2 controller tools against MockUIABackend
+    pw = ctrl.configure_passwords([{"group": 1, "name": "Supervisor", "password": "2468"}])
+    assert pw["ok"] is True
+
+    plcs = ctrl.manage_plc_devices("list")
+    assert plcs["ok"] is True and "DEV001" in plcs["devices"]
+
+    langs = ctrl.configure_languages([{"slot": 2, "name": "Spanish"}])
+    assert langs["ok"] is True
+
+    clk = ctrl.configure_clock_and_protection(
+        clock_source="internal",
+        alarm_protection_enabled=True,
+        alarm_protection_groups=[1],
+        auto_save_enabled=True,
+        auto_save_minutes=10,
+    )
+    assert clk["ok"] is True
+
+    dlog = ctrl.configure_data_logging(alarm_save_to="SD1", add_header_row=True)
+    assert dlog["ok"] is True
+
+    rsheets = ctrl.manage_recipe_sheets("list")
+    assert rsheets["ok"] is True
+
+    insp = ctrl.inspect_screen_objects(include_geometry=True, panel_width=800, panel_height=600)
+    assert insp["ok"] is True and insp["count"] == 2
+    assert "x" in insp["objects"][0] and "overlap_count" in insp
+
+    arr = ctrl.arrange_screen_objects("align_left", object_names=["PushButton1", "NumericDisplay1"])
+    assert arr["ok"] is True
+
+    libs = ctrl.manage_libraries("sound", action="list")
+    assert libs["ok"] is True
+
+    aud = ctrl.audit_project(check_geometry=True)
+    assert aud["ok"] is True and "navigation_flow" in aud and "tag_audit" in aud
+
+    cls = ctrl.close_project(save_changes=False, exit_app=False)
+    assert cls["ok"] is True

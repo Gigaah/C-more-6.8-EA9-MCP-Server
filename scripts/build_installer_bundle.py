@@ -1,10 +1,10 @@
-"""Build self-contained Windows 11 V2.1 single-file installer and revision/SHA-256 history into dist/.
+"""Build self-contained Windows 11 V2.2 single-file installer and revision/SHA-256 history into dist/.
 
 Matches Do-more Designer MCP V4.3 & C-more 2.78 SP2 MCP V5.1 packaging conventions:
-  1. dist/C-more-6.8-EA9-MCP-InstallerV2.1.cmd
+  1. dist/C-more-6.8-EA9-MCP-InstallerV2.2.cmd
      Single-file self-extracting Windows 11 installer (pure ASCII + CRLF,
      SHA-256 verified embedded payload, launches scripts/SmartInstaller.ps1 directly).
-  2. dist/C-more-6.8-EA9-MCP-InstallerV2.1-Revision-Notes--And-SHA256-Hashes.txt
+  2. dist/C-more-6.8-EA9-MCP-InstallerV2.2-Revision-Notes--And-SHA256-Hashes.txt
      Complete revision notes history and SHA-256 hashes (pure ASCII + CRLF).
 """
 
@@ -19,8 +19,8 @@ import textwrap
 import zipfile
 from pathlib import Path
 
-RELEASE_VERSION = "V2.1"
-PACKAGE_VERSION = "2.1.0"
+RELEASE_VERSION = "V2.2"
+PACKAGE_VERSION = "2.2.0"
 PAYLOAD_BEGIN = ":::CMORE_EA9_PAYLOAD_ZIP_BEGIN:::"
 PAYLOAD_END = ":::CMORE_EA9_PAYLOAD_ZIP_END:::"
 
@@ -34,6 +34,8 @@ LEGACY_DIST_FILENAMES: set[str] = {
     "C-more-6.8-EA9-MCP-InstallerV1.0-Revision-Notes--And-SHA256-Hashes.txt",
     "C-more-6.8-EA9-MCP-InstallerV2.0.cmd",
     "C-more-6.8-EA9-MCP-InstallerV2.0-Revision-Notes--And-SHA256-Hashes.txt",
+    "C-more-6.8-EA9-MCP-InstallerV2.1.cmd",
+    "C-more-6.8-EA9-MCP-InstallerV2.1-Revision-Notes--And-SHA256-Hashes.txt",
 }
 
 # Files that MUST have Windows CRLF (\r\n) line endings inside the bundle
@@ -235,7 +237,7 @@ def format_revision_notes_and_hashes(
         f"INSTALLER {RELEASE_VERSION} -- REVISION NOTES HISTORY & SHA-256 HASHES",
         "================================================================================",
         "Release Date      : 2026-12-27",
-        f"Current Version   : {RELEASE_VERSION} (Package v{PACKAGE_VERSION} -- 74 Tools, 4 Resources, 3 Prompts)",
+        f"Current Version   : {RELEASE_VERSION} (Package v{PACKAGE_VERSION} -- 85 Tools, 4 Resources, 3 Prompts)",
         f"Installer File    : {SINGLE_FILE_FILENAME}",
         "Privilege Model   : Standard User (Medium Integrity / Zero UAC Elevation Required)",
         "Target Platform   : Windows 11 (64-bit) + AutomationDirect C-more Ver 6.8 (EA9)",
@@ -263,13 +265,60 @@ def format_revision_notes_and_hashes(
         "================================================================================",
         "",
         "--------------------------------------------------------------------------------",
-        "VERSION 2.1 (2026-12-27) -- 100% Zero-Touch 74/74 Live Verification Hardening",
+        "VERSION 2.2 (2026-12-27) -- Multi-Agent Audit Patches & 11 New Subsystems (85 Tools)",
         "--------------------------------------------------------------------------------",
         "File Names & SHA-256 Hashes:",
         f"  * {SINGLE_FILE_FILENAME} ({cmd_size_bytes:,} bytes)",
         f"      SHA-256          : {cmd_sha256}",
         f"      Embedded Payload : {payload_sha256}",
         f"  * {REVISION_NOTES_FILENAME}",
+        "  * Standalone .zip    : Not generated (single-file .cmd only)",
+        "",
+        "Patched Findings & New Subsystems in V2.2 (74 -> 85 Tools, Live-Verified on EA9 v6.81):",
+        "  1. Fixed View Toolbar Grid Toggles & Project-Wide Tag Inventory:",
+        "     - cmore_set_grid_options reads live View Toolbar (cid=269) Office2007",
+        "       checked-button pixel state (Display Grid 40193 & Snap to Grid 40194) so",
+        "       toggle calls are 100% deterministic despite MFC CMFCToolBar GetMenu()==0.",
+        "     - cmore_get_project_diagnostics reads project-wide Tag Name Database (40396)",
+        "       inventory alongside active-screen Tag Cross Reference (40395), and",
+        "       cmore_export_tag_database now defaults to with_unused=True.",
+        "  2. Fixed Mixed <INTERNAL>/PLC Tag Import, CLICK/Do-more Bridges & XLS Validation:",
+        "     - cmore_import_tag_database uses radioButton_Device_All for mixed <INTERNAL>",
+        "       + PLC CSVs (with automatic staging remap when device_name overrides CSV).",
+        "     - Added native CLICK protocols 113 (Ethernet) & 107 (Serial) while",
+        "       translating CLICK addresses to 6-digit 1-origin Modbus (100001/400001)",
+        "       for Modbus 211/200; fixed Do-more 2511 nickname preservation ('TimerAcc')",
+        "       and case-insensitive DataType aliases (FLOAT_PT_32/REAL/BOOL/DINT/INT).",
+        "     - Added case-insensitive Event XLS mode='all' action types + ValueError on",
+        "       unknown actions, FTP/Mail Address Book ip/folder aliases + non-empty",
+        "       validation, and Recipe CSV positional row lists & case-insensitive dicts.",
+        "  3. Fixed Screen Management, Keypad Mode Recovery, Multi-Tag/Bitmap Objects & Sim:",
+        "     - cmore_manage_screen(action='new') sets explicit screen_number (Edit 1311/",
+        "       Spin 1313) & description (Edit 1314); cmore_switch_screen auto-exits",
+        "       Define Keypad mode (#11000+) and verifies exact screen activation.",
+        "     - Fixed literal '\\\\n' multiline caption unescaping, Rectangle FillOff",
+        "       swatch, Multi-State Text Indicator state 0 & BlankMessage default,",
+        "       Calendar (50231 Date mode), Screen Selector tagless validation, Static/",
+        "       Dynamic Bitmap image_path, all dual/multi-tag objects, partial x/y/w/h",
+        "       modify_screen_object moves, auto-tiled EA-Run.exe Simulator screenshots,",
+        "       rich Pydantic MCP item schemas, and all 11 live panel safety interlocks.",
+        "  4. Added 11 New Zero-Touch Tools (85 Total):",
+        "     - cmore_configure_passwords (40406), cmore_manage_plc_devices (DEV002+/",
+        "       Serial), cmore_configure_languages (40407), cmore_configure_clock_and_",
+        "       protection (40248/40408/40551), cmore_configure_data_logging (40404/",
+        "       40635), cmore_manage_recipe_sheets (40401), cmore_inspect_screen_objects",
+        "       (1px geometry + overlap check), cmore_arrange_screen_objects (align/",
+        "       distribute/group/copy_to_screen), cmore_manage_libraries (sound/graphic/",
+        "       object/screen), cmore_audit_project, and cmore_close_project.",
+        "",
+        "--------------------------------------------------------------------------------",
+        "VERSION 2.1 (2026-12-27) -- 100% Zero-Touch 74/74 Live Verification Hardening",
+        "--------------------------------------------------------------------------------",
+        "File Names & SHA-256 Hashes:",
+        "  * C-more-6.8-EA9-MCP-InstallerV2.1.cmd (223,970 bytes)",
+        "      SHA-256          : 1cbe0805f8e59a56a5064dc58b41ceeb9f25ec6115fc19dd5b60f55e6dd9948a",
+        "      Embedded Payload : 26a1b562de9c65e2b10c25265740087bfa3aad28197e82513339422eb5a6f9e6",
+        "  * C-more-6.8-EA9-MCP-InstallerV2.1-Revision-Notes--And-SHA256-Hashes.txt",
         "  * Standalone .zip    : Not generated (single-file .cmd only)",
         "",
         "Fixes & Hardening in V2.1 (74/74 Tools Verified 100% Zero-Touch on EA-PGM.exe v6.81):",
@@ -460,7 +509,7 @@ def build_all(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Build Windows 11 single-file V2.1 installer and revision/SHA-256 history for C-more Ver 6.8 (EA9) MCP."
+        description="Build Windows 11 single-file V2.2 installer and revision/SHA-256 history for C-more Ver 6.8 (EA9) MCP."
     )
     parser.add_argument(
         "--repo-root",

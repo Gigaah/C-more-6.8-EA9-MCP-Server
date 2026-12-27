@@ -27,6 +27,7 @@ from .knowledge import (
     CMORE_PANEL_MODELS,
     CMORE_PROTOCOLS,
     DOMORE_BLOCK_TO_CMORE_TYPE,
+    normalize_cmore_data_type,
     resolve_hmi_object_type,
 )
 
@@ -197,6 +198,44 @@ def _format_cmore_tag_row(rec: CmoreTagRecord) -> str:
     )
 
 
+def _coerce_tag_record(item: CmoreTagRecord | dict[str, Any]) -> CmoreTagRecord:
+    """Coerce a tag dict (supporting snake_case, PascalCase, and case-insensitive DataType aliases) into CmoreTagRecord."""
+    if isinstance(item, CmoreTagRecord):
+        return CmoreTagRecord(
+            protocol_id=int(item.protocol_id),
+            device_name=str(item.device_name),
+            tag_name=str(item.tag_name),
+            data_type=normalize_cmore_data_type(item.data_type),
+            data_count=int(item.data_count),
+            retentive=int(item.retentive),
+            address=str(item.address),
+            array_start=int(item.array_start),
+            array_end=int(item.array_end),
+        )
+    raw_dt = item.get("data_type", item.get("DataType", item.get("type", "Discrete")))
+    norm_dt = normalize_cmore_data_type(raw_dt)
+    default_cnt = CMORE_DATA_TYPES.get(norm_dt, {}).get("default_count", 1)
+    raw_cnt = item.get("data_count", item.get("DataCount", default_cnt))
+    raw_ret = item.get("retentive", item.get("Retentive", 0))
+    if isinstance(raw_ret, bool):
+        ret_int = 1 if raw_ret else 0
+    else:
+        ret_int = int(raw_ret)
+    proto = int(item.get("protocol_id", item.get("ProtocolID", 0)))
+    default_dev = "<INTERNAL>" if proto == 0 else "DEV001"
+    return CmoreTagRecord(
+        protocol_id=proto,
+        device_name=str(item.get("device_name", item.get("DeviceName", default_dev))),
+        tag_name=str(item.get("tag_name", item.get("TagName", item.get("name", "")))),
+        data_type=norm_dt,
+        data_count=int(raw_cnt),
+        retentive=ret_int,
+        address=str(item.get("address", item.get("Address", ""))),
+        array_start=int(item.get("array_start", item.get("ArrayStart", 0))),
+        array_end=int(item.get("array_end", item.get("ArrayEnd", 0))),
+    )
+
+
 def generate_tag_csv(
     tags: list[CmoreTagRecord | dict[str, Any]],
     output_path: str | Path | None = None,
@@ -204,17 +243,7 @@ def generate_tag_csv(
     """Generate a C-more EA9 v6.8 Tag Name Database CSV string (and optionally write to disk)."""
     lines = [",".join(f'"{h}"' for h in TAG_CSV_HEADERS)]
     for item in tags:
-        rec = item if isinstance(item, CmoreTagRecord) else CmoreTagRecord(
-            protocol_id=int(item.get("protocol_id", item.get("ProtocolID", 0))),
-            device_name=str(item.get("device_name", item.get("DeviceName", "<INTERNAL>"))),
-            tag_name=str(item.get("tag_name", item.get("TagName", ""))),
-            data_type=str(item.get("data_type", item.get("DataType", "Discrete"))),
-            data_count=int(item.get("data_count", item.get("DataCount", 1))),
-            retentive=int(item.get("retentive", item.get("Retentive", 0))),
-            address=str(item.get("address", item.get("Address", ""))),
-            array_start=int(item.get("array_start", item.get("ArrayStart", 0))),
-            array_end=int(item.get("array_end", item.get("ArrayEnd", 0))),
-        )
+        rec = _coerce_tag_record(item)
         lines.append(_format_cmore_tag_row(rec))
 
     content = "\r\n".join(lines) + "\r\n"
@@ -267,17 +296,7 @@ def validate_tags(tags: list[CmoreTagRecord | dict[str, Any]]) -> TagValidationR
     seen_names: set[str] = set()
 
     for idx, item in enumerate(tags, start=1):
-        rec = item if isinstance(item, CmoreTagRecord) else CmoreTagRecord(
-            protocol_id=int(item.get("protocol_id", item.get("ProtocolID", 0))),
-            device_name=str(item.get("device_name", item.get("DeviceName", "<INTERNAL>"))),
-            tag_name=str(item.get("tag_name", item.get("TagName", ""))),
-            data_type=str(item.get("data_type", item.get("DataType", "Discrete"))),
-            data_count=int(item.get("data_count", item.get("DataCount", 1))),
-            retentive=int(item.get("retentive", item.get("Retentive", 0))),
-            address=str(item.get("address", item.get("Address", ""))),
-            array_start=int(item.get("array_start", item.get("ArrayStart", 0))),
-            array_end=int(item.get("array_end", item.get("ArrayEnd", 0))),
-        )
+        rec = _coerce_tag_record(item)
 
         if not rec.tag_name.strip():
             res.errors.append(f"Row {idx}: TagName is empty.")
@@ -508,8 +527,17 @@ def convert_domore_doc_csv_to_cmore_tags(
             elem, nickname = col0, col1
         elif is_symbolic_proto and _DOMORE_SYMBOLIC_FIELD_RE.match(col0):
             # Do-more Symbolic Addressing (2511 / 2501): Fully Nicknamed Heap Items & Struct Fields (e.g. myTimer.ACC, OvenPID.SP)
+            # Check exact type token equality so valid nicknames starting with Timer/Counter/PID/Bit/Int (e.g. 'TimerAcc') are preserved!
+            _domore_type_tokens = {
+                "BIT", "BOOL", "BOOLEAN", "DISCRETE", "BYTE", "SBYTE", "UBYTE",
+                "INT", "SINT", "UINT", "WORD", "SWORD", "UWORD",
+                "DINT", "UDINT", "DWORD", "SDWORD", "REAL", "FLOAT",
+                "TIMER", "COUNTER", "PID", "STRING", "STRUCT", "STAGE",
+                "TASK", "PROGRAM", "DEVICE", "DRUM", "RAMP/SOAK", "DATE/TIME",
+            }
             elem = col0
-            nickname = col1 if (col1 and not col1.upper().startswith(("BIT", "REAL", "DINT", "INT", "WORD", "TIMER", "COUNTER", "PID", "STRING"))) else col0
+            col1_tok = col1.upper().split("[", 1)[0].strip()
+            nickname = col1 if (col1 and col1_tok not in _domore_type_tokens) else col0
         else:
             skipped.append(col0)
             continue
@@ -667,23 +695,46 @@ def generate_event_csv(
     events: list[CmoreEventRecord | dict[str, Any]],
     output_path: str | Path | None = None,
 ) -> str:
-    """Generate a C-more EA9 Event Manager Database CSV."""
+    """Generate a C-more EA9 Event Manager Database CSV (supports event_name/name, tag_name/trigger_tag/tag, alarm_text/alarm_message aliases)."""
     buf = io.StringIO()
     writer = csv.writer(buf, quoting=csv.QUOTE_NONNUMERIC, lineterminator="\r\n")
     writer.writerow(EVENT_CSV_HEADERS)
-    for item in events:
-        rec = item if isinstance(item, CmoreEventRecord) else CmoreEventRecord(
-            event_name=str(item.get("event_name", item.get("EventName", ""))),
-            trigger_type=str(item.get("trigger_type", item.get("TriggerType", "Tag"))),
-            tag_name=str(item.get("tag_name", item.get("TagName", ""))),
-            condition=str(item.get("condition", item.get("Condition", "=="))),
-            value=str(item.get("value", item.get("Value", "1"))),
-            action_type=str(item.get("action_type", item.get("ActionType", "Alarm"))),
-            action_target=str(item.get("action_target", item.get("ActionTarget", ""))),
-            message_number=int(item.get("message_number", item.get("MessageNumber", 0))),
-            alarm_enabled=int(item.get("alarm_enabled", item.get("AlarmEnabled", 1))),
-            log_enabled=int(item.get("log_enabled", item.get("LogEnabled", 1))),
-        )
+    for idx, item in enumerate(events, start=1):
+        if isinstance(item, CmoreEventRecord):
+            rec = item
+        else:
+            ev_name = str(
+                item.get("event_name", item.get("EventName", item.get("name", item.get("Name", f"Alarm_{idx}"))))
+            )
+            trig_type = str(item.get("trigger_type", item.get("TriggerType", "Tag")))
+            t_name = str(
+                item.get("tag_name", item.get("TagName", item.get("trigger_tag", item.get("tag", ""))))
+            )
+            if trig_type.strip().lower() == "tag" and not t_name.strip():
+                raise ValueError(
+                    f"Event[{idx}] ({ev_name!r}): Tag-triggered event requires a non-empty 'tag_name' (or alias 'trigger_tag'/'tag')."
+                )
+            act_target = str(
+                item.get(
+                    "action_target",
+                    item.get(
+                        "ActionTarget",
+                        item.get("alarm_text", item.get("alarm_message", item.get("message", item.get("text", "")))),
+                    ),
+                )
+            )
+            rec = CmoreEventRecord(
+                event_name=ev_name,
+                trigger_type=trig_type,
+                tag_name=t_name,
+                condition=str(item.get("condition", item.get("Condition", item.get("alarm_state", "==")))),
+                value=str(item.get("value", item.get("Value", "1"))),
+                action_type=str(item.get("action_type", item.get("ActionType", item.get("type", "Alarm")))),
+                action_target=act_target,
+                message_number=int(item.get("message_number", item.get("MessageNumber", 0))),
+                alarm_enabled=int(item.get("alarm_enabled", item.get("AlarmEnabled", 1))),
+                log_enabled=int(item.get("log_enabled", item.get("LogEnabled", item.get("log", 1)))),
+            )
         writer.writerow([
             rec.event_name,
             rec.trigger_type,

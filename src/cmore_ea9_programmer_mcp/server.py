@@ -9,6 +9,7 @@ import sys
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP, Image
+from pydantic import BaseModel, ConfigDict, Field
 
 from .cmore_controller import CmoreController
 from .cmore_csv import (
@@ -57,25 +58,201 @@ logging.basicConfig(
 logger = logging.getLogger("cmore_ea9_programmer_mcp")
 
 SERVER_INSTRUCTIONS = """
-You are connected to the C-more Programming Software Ver 6.8 (EA9 Series Panels) MCP Server V2.1 on Windows 11.
+You are connected to the C-more Programming Software Ver 6.8 (EA9 Series Panels) MCP Server V2.2 on Windows 11 (85 tools, 4 resources, 3 prompts).
 
 Core Workflows & Architecture (Verified on C-more_EA9_V6 / EA-PGM.exe Ver 6.81.0.0 & EA-Run.exe):
-1. INSPECT & CREATE PROJECTS ATOMICALLY:
+1. INSPECT, CREATE & CLOSE PROJECTS ATOMICALLY:
    - Call `cmore_discover_environment` and `cmore_get_state` first.
-   - Use `cmore_create_project` to create a brand-new `.eap9` project from scratch (panel model, orientation, PLC protocol, and PLC IP/port), `cmore_configure_panel_manager` for DEV001/panel settings, and `cmore_configure_panel_network` for Ethernet IP/Web/FTP/SMTP/Remote Access.
+   - Use `cmore_create_project` to create a brand-new `.eap9` project from scratch, `cmore_configure_panel_manager` for DEV001/panel settings, `cmore_manage_plc_devices` for multi-PLC Ethernet/Serial devices (`DEV002+`), `cmore_configure_panel_network` for Ethernet IP/Web/FTP/SMTP/Remote Access, `cmore_configure_passwords` for Password Groups 1..8, `cmore_configure_languages` for Languages 1..9, `cmore_configure_clock_and_protection` for Clock Source/Alarm Log Protection/Auto-Save, and `cmore_close_project` for zero-touch project close or IDE exit.
 2. HYBRID CSV + BIFF8 `.XLS` + UTF-16 RECIPE WORKFLOW:
-   - Tag Name Database uses 9-column CSV (`cmore_generate_tag_csv`, `cmore_validate_tags`, `cmore_import_tag_database`, `cmore_export_tag_database`).
-   - Event Manager, Message Database, Address Book, and Language Edit in EA9 v6.8 require binary BIFF8 `.XLS` workbooks! Use `cmore_generate_event_xls` + `cmore_import_event_manager` (`simple` or `all` multi-action), `cmore_generate_message_xls` + `cmore_import_message_database`, `cmore_generate_address_book_xls` + `cmore_import_address_book`, and `cmore_export_language_edit` + `cmore_update_language_xls` + `cmore_import_language_edit`.
-   - Recipe Sheets use UTF-16LE tab-delimited `!Tag:Type` `.csv` files (`cmore_generate_recipe_csv`, `cmore_import_recipe_sheet`, `cmore_export_recipe_sheet`).
-   - PLC-TO-HMI BRIDGES: Use `cmore_convert_domore_tags` (supports Do-more Ethernet 2510 AND Symbolic 2511 Heap/Struct tags like `myTimer.ACC`, `OvenPID.SP`) or `cmore_convert_plc_tags` (CLICK, Productivity Series, Modbus).
-3. SCREEN INVENTORY, MULTI-TAB COMPLEX OBJECTS & EXISTING-OBJECT CRUD:
-   - Use `cmore_list_screens`, `cmore_manage_screen` (`new`/`duplicate`/`delete`/`copy`/`paste`), `cmore_list_screen_objects`, and `cmore_modify_screen_object` (select by name -> resize/move 1px, edit properties, delete, lock/unlock, hide/show, reorder).
-   - `cmore_place_objects_batch` supports all 53 EA9 HMI objects including multi-tab complex configurations: `Multi-State Text Indicator` (`states` on `Message` tab), `Line Trend Graph` (`pens` on `Pen` tab), `Call Recipe` (`recipe_sheet`), `Popup Window Frame` (`popup_screen`, `title_text`), `QR` (`qr_text`, `error_level`), universal `Option`-tab `visibility_tag`, and `Password`-tab `password_groups`.
-4. INTERACTIVE `EA-Run.exe` SIMULATOR, DIAGNOSTICS & LIVE PANEL SAFETY:
-   - Launch `EA-Run.exe` with `cmore_launch_simulator`, then inspect/drive tags, screens, and touch taps interactively via `cmore_simulator_control` (`status`, `get_tags`, `set_tag`, `switch_screen`, `tap`, `stop`).
-   - Check memory/tag health with `cmore_get_project_diagnostics`, `cmore_inspect_data_logging`, and `cmore_export_screen_images`.
-   - Live physical panel actions (`cmore_transfer_to_panel`, `cmore_read_from_panel`, `cmore_panel_command`) require `confirm_live_panel=True`.
+   - Tag Name Database uses 9-column CSV (`cmore_generate_tag_csv`, `cmore_validate_tags`, `cmore_import_tag_database`, `cmore_export_tag_database` with `with_unused=True` by default). DataType names are normalized case-insensitively (e.g. `FLOAT_PT_32`/`REAL` -> `Floating_PT_32`, `BOOL` -> `Discrete`).
+   - Event Manager, Message Database, Address Book, and Language Edit in EA9 v6.8 require binary BIFF8 `.XLS` workbooks! Use `cmore_generate_event_xls` + `cmore_import_event_manager`, `cmore_generate_message_xls` + `cmore_import_message_database`, `cmore_generate_address_book_xls` + `cmore_import_address_book`, and `cmore_export_language_edit` + `cmore_update_language_xls` + `cmore_import_language_edit`.
+   - Recipe Sheets use UTF-16LE tab-delimited `!Tag:Type` `.csv` files (`cmore_generate_recipe_csv`, `cmore_import_recipe_sheet`, `cmore_export_recipe_sheet`, `cmore_manage_recipe_sheets`).
+   - PLC-TO-HMI BRIDGES: Use `cmore_convert_domore_tags` (`2510` Built-in or `2511` Symbolic) or `cmore_convert_plc_tags` (CLICK native `113`/`107` or 1-origin Modbus `211`/`200`, Productivity `212`, Modbus).
+3. SCREEN INVENTORY, MULTI-TAB COMPLEX OBJECTS, GEOMETRY AUDIT & ALIGNMENT:
+   - Use `cmore_list_screens` (7-column table), `cmore_manage_screen` (`new` with explicit `screen_number` & `description`, `duplicate`/`delete`/`copy`/`paste`), `cmore_list_screen_objects`, `cmore_inspect_screen_objects` (1px geometry readback + overlap detection), `cmore_modify_screen_object` (partial `x`/`y` move or `width`/`height` resize, edit, lock/hide, z-order), `cmore_arrange_screen_objects` (align, distribute, group, `copy_to_screen`), and `cmore_manage_libraries` (`sound`/`graphic`/`object`/`screen`).
+   - `cmore_place_objects_batch` supports all 53 EA9 HMI objects including `Calendar`, multi-tag widgets (`Indicator Button`, `Bitmap Button`, `Valve Indicator`, `Switch`, `Increment/Decrement Value`, `PID Faceplate`, `Text Entry`), `Static Bitmap` (`image_path`), `Multi-State Text Indicator` (`states`), `Line Trend Graph` (`pens` + `log_data`), `visibility_tag`, and `password_groups`.
+4. INTERACTIVE `EA-Run.exe` SIMULATOR, PROJECT AUDIT & LIVE PANEL SAFETY:
+   - Launch `EA-Run.exe` with `cmore_launch_simulator` (auto-tiles display & control windows), drive via `cmore_simulator_control`, and capture the `EA9-Run` HMI canvas with `cmore_screenshot(target='simulator')` (or `'simulator_tags'` for the Simulation Tag List).
+   - Audit project health with `cmore_audit_project`, `cmore_get_project_diagnostics`, `cmore_configure_data_logging`, and `cmore_inspect_data_logging`.
+   - Live physical panel state-changing actions (`cmore_transfer_to_panel`, `cmore_read_from_panel`, state-changing `cmore_panel_command`) require `confirm_live_panel=True` (`panel.information` is read-only).
 """.strip()
+
+
+class _FlexItemModel(BaseModel):
+    """Base Pydantic schema exposing typed properties in MCP JSON Schema while preserving all alias keys."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+class TagItemInput(_FlexItemModel):
+    protocol_id: int | None = Field(
+        default=None,
+        description="EA9 ProtocolID (0 for <INTERNAL>, 2510 Do-more Ethernet, 2511 Do-more Symbolic, 212 Productivity, 113 CLICK Ethernet, 211 Modbus TCP).",
+    )
+    device_name: str | None = Field(
+        default=None,
+        description="Device name ('<INTERNAL>' when protocol_id=0, or PLC device such as 'DEV001').",
+    )
+    tag_name: str | None = Field(default=None, description="Unique C-more tag name (<= 32 chars, e.g. 'Motor_Speed').")
+    data_type: str | None = Field(
+        default=None,
+        description=(
+            "EA9 DataType (case-insensitive; e.g. 'Discrete', 'Signed_int_16', 'Unsigned_int_16', "
+            "'Signed_int_32', 'Unsigned_int_32', 'Floating_PT_32', 'BCD_int_16', 'BCD_int_32', 'ASCII_String')."
+        ),
+    )
+    address: str | None = Field(default=None, description="PLC memory address (empty for <INTERNAL>, e.g. 'Y0', 'R10', '400001').")
+    data_count: int | None = Field(default=None, description="Element/character count (1 for numeric/discrete; string length for ASCII_String).")
+    retentive: int | bool | None = Field(default=None, description="Retentive flag (0/False or 1/True).")
+    array_start: int | None = Field(default=None, description="Array start index (default 0).")
+    array_end: int | None = Field(default=None, description="Array end index (default 0).")
+
+
+class MessageItemInput(_FlexItemModel):
+    message_number: int | None = Field(default=None, description="1-based Message ID (1..9999). Aliases: 'msg_id', 'number', 'id'.")
+    text: str | None = Field(default=None, description="Language 1 message text. Aliases: 'message_text', 'String1'.")
+    text_color: int | str | None = Field(default=None, description="Text color swatch (0..127), '#RRGGBB', or color name (e.g. 'white', 'red').")
+    back_color: int | str | None = Field(default=None, description="Background color swatch (0..127), '#RRGGBB', or color name (e.g. 'red', 'black').")
+    font_size: int | None = Field(default=None, description="Font size in points (default 12).")
+    bold: bool | None = Field(default=None, description="Bold font style.")
+    log: bool | None = Field(default=None, description="Enable Message Logging to SD/USB.")
+    String2: str | None = Field(default=None, description="Optional Language 2 message translation (String2..String9 supported).")
+
+
+class EventActionInput(_FlexItemModel):
+    action_type: str | None = Field(
+        default=None,
+        description=(
+            "EA9 Event Action Type (case-insensitive): 'Alarm', 'Mail', 'ScreenChange', 'Tag', "
+            "'Tag Copy', 'ScreenCapture', 'Sound', 'Beep', 'FTP', 'Backlight Off', or 'PopupMessage'."
+        ),
+    )
+    text: str | None = Field(default=None, description="Alarm or PopupMessage text.")
+    back_color: int | str | None = Field(default=None, description="Alarm background color (swatch 0..127, hex, or name).")
+    text_color: int | str | None = Field(default=None, description="Alarm text color (swatch 0..127, hex, or name).")
+    tag_name: str | None = Field(default=None, description="Target write tag name for 'Tag' or 'Tag Copy' action.")
+    tag_data_type: str | None = Field(default=None, description="Target tag data type code ('D', 'U16', 'S16', 'U32', 'S32', 'F32', 'STR').")
+    write_value: str | int | float | None = Field(default=None, description="Constant value to write for 'Tag' action.")
+    screen_change: int | None = Field(default=None, description="Destination screen number (1..999) for 'ScreenChange' action.")
+
+
+class EventItemInput(_FlexItemModel):
+    event_name: str | None = Field(default=None, description="Event name (<= 32 chars). Alias: 'name'.")
+    tag_name: str | None = Field(default=None, description="Trigger tag name. Aliases: 'trigger_tag', 'tag'.")
+    data_type: str | None = Field(default=None, description="Trigger tag data type ('Discrete'/'D', 'Unsigned_int_16'/'U16', 'Floating_PT_32'/'F32', etc.).")
+    alarm_state: str | None = Field(default=None, description="Trigger condition ('ON', 'OFF', 'INSIDE', 'OUTSIDE').")
+    alarm_text: str | None = Field(default=None, description="Alarm banner/history message text (`mode='simple'`). Aliases: 'alarm_message', 'text'.")
+    limit_min: int | float | None = Field(default=None, description="Lower threshold for INSIDE/OUTSIDE numeric triggers.")
+    limit_max: int | float | None = Field(default=None, description="Upper threshold for INSIDE/OUTSIDE numeric triggers.")
+    back_color: int | str | None = Field(default=None, description="Alarm background color (swatch 0..127, hex, or name).")
+    text_color: int | str | None = Field(default=None, description="Alarm foreground color (swatch 0..127, hex, or name).")
+    confirmation: bool | None = Field(default=None, description="Require operator confirmation/acknowledge.")
+    log: bool | None = Field(default=None, description="Log event occurrence to SD/USB Alarm Log.")
+    actions: list[EventActionInput] | None = Field(default=None, description="Multi-action list when generating Event XLS with `mode='all'`.")
+
+
+class AddressBookEntryInput(_FlexItemModel):
+    name: str | None = Field(default=None, description="Recipient name (mail) or FTP ServerName (ftp).")
+    email: str | None = Field(default=None, description="Non-empty recipient e-mail address when `book_type='mail'`. Aliases: 'MailAddress', 'to'.")
+    ip_address: str | None = Field(default=None, description="Non-empty FTP server IP/hostname when `book_type='ftp'`. Aliases: 'ip', 'server_ip', 'ServerAddress'.")
+    port: int | None = Field(default=None, description="FTP port (default 21).")
+    path: str | None = Field(default=None, description="Remote FTP folder path. Aliases: 'folder', 'remote_path', 'Path'.")
+    username: str | None = Field(default=None, description="FTP login username. Aliases: 'user', 'ID', or non-numeric 'id'.")
+    password: str | None = Field(default=None, description="FTP login password.")
+    ssl: str | bool | None = Field(default=None, description="FTP SSL mode ('NONE', 'IMPLICIT', 'EXPLICIT').")
+
+
+class LanguageTranslationInput(_FlexItemModel):
+    Key4: str | int | None = Field(default=None, description="Unique row identifier from exported Language Edit XLS (e.g. '0000000001' or 1).")
+    Key1: str | None = Field(default=None, description="Optional screen/section key match when Key4 is omitted.")
+    Key2: str | None = Field(default=None, description="Optional object name key match when Key4 is omitted.")
+    Key3: str | None = Field(default=None, description="Optional property key match when Key4 is omitted.")
+    Language1: str | None = Field(default=None, description="Language 1 text.")
+    Language2: str | None = Field(default=None, description="Language 2 translated text.")
+    Language3: str | None = Field(default=None, description="Language 3 translated text (Language1..Language9 supported).")
+
+
+class RecipeColumnInput(_FlexItemModel):
+    tag_name: str | None = Field(default=None, description="Tag name bound to this recipe column (e.g. 'TARGET_TEMP'). Alias: 'tag'.")
+    data_type: str | None = Field(default=None, description="EA9 DataType (e.g. 'Unsigned_int_16', 'Floating_PT_32', 'ASCII_String').")
+    string_length: int | None = Field(default=None, description="Character length for ASCII_String columns (default 16).")
+
+
+class RecipeRowInput(_FlexItemModel):
+    name: str | None = Field(default=None, description="Recipe data set / row name (e.g. 'Grade_A'). Alias: 'recipe_name'.")
+    values: dict[str, Any] | list[Any] | None = Field(
+        default=None,
+        description="Column values as a tag-keyed dict ({'TARGET_TEMP': 385}) or positional list (['ABS-Black', 385, 12.5]).",
+    )
+
+
+class HmiObjectPlacementInput(_FlexItemModel):
+    object_type: str | None = Field(
+        default=None,
+        description="EA9 HMI object type (e.g. 'Pushbutton', 'Indicator Button', 'Numeric Display', 'Numeric Entry', 'Multi-State Text Indicator', 'Line Trend Graph', 'Static Bitmap', 'Calendar'). Alias: 'type'.",
+    )
+    x: int | None = Field(default=None, description="Left pixel coordinate on panel canvas.")
+    y: int | None = Field(default=None, description="Top pixel coordinate on panel canvas.")
+    width: int | None = Field(default=None, description="Object width in pixels. Alias: 'w'.")
+    height: int | None = Field(default=None, description="Object height in pixels. Alias: 'h'.")
+    tag_name: str | None = Field(default=None, description="Primary PLC or <INTERNAL> tag name. Alias: 'tag'.")
+    indicator_tag: str | None = Field(default=None, description="Secondary indicator/lamp tag (Indicator Button, Bitmap Button, Valve Indicator, Switch).")
+    string_tag: str | None = Field(default=None, description="ASCII_String tag (Dynamic Text, Text Entry).")
+    trigger_tag: str | None = Field(default=None, description="Trigger tag (Dynamic Text).")
+    label: str | None = Field(default=None, description="Text / caption (supports '\\n' multiline). Alias: 'text'.")
+    off_text: str | None = Field(default=None, description="OFF state text (supports '\\n' multiline).")
+    on_text: str | None = Field(default=None, description="ON state text (supports '\\n' multiline).")
+    fill_color: int | str | None = Field(default=None, description="Fill color swatch (0..127), '#RRGGBB', or name ('dos_blue', 'green', 'red', 'gray', etc.).")
+    back_color: int | str | None = Field(default=None, description="Background color swatch (0..127), '#RRGGBB', or name. Alias: 'bg_color'.")
+    text_color: int | str | None = Field(default=None, description="Foreground/text color swatch (0..127), '#RRGGBB', or name. Alias: 'fg_color'.")
+    line_color: int | str | None = Field(default=None, description="Border/line color swatch (0..127), '#RRGGBB', or name.")
+    font_size: int | None = Field(default=None, description="Font size in points (e.g. 9, 10, 12, 14, 18, 24).")
+    bold: bool | None = Field(default=None, description="Enable bold font via Font Format Setting.")
+    image_path: str | None = Field(default=None, description="Disk image file path (.png/.bmp/.jpg) for Static Bitmap, Bitmap Button, or Dynamic Bitmap.")
+    states: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="Multi-State Text Indicator states (e.g. [{'state': 0, 'text': 'IDLE', 'back_color': 'gray'}, {'state': 1, 'text': 'RUNNING', 'back_color': 'green'}]).",
+    )
+    pens: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="Line Trend Graph pens 1..16 (e.g. [{'tag_name': 'R10', 'legend': 'Oven Temp', 'color': 'red', 'log_data': True}]).",
+    )
+    visibility_tag: str | None = Field(
+        default=None,
+        description="Option-tab Object Visibility discrete tag (supported on active/dynamic EA9 objects; static shapes like Static Bitmap/Rectangle have no Option tab — use Dynamic Bitmap for conditional images).",
+    )
+    password_groups: list[int] | None = Field(default=None, description="Password-tab allowed group numbers (1..8).")
+
+
+class PasswordGroupInput(_FlexItemModel):
+    group: int | None = Field(default=None, description="Password group slot number (1..8). Aliases: 'group_number', 'slot'.")
+    name: str | None = Field(default=None, description="Group display name (<= 20 chars, e.g. 'Supervisor'; empty string clears slot).")
+    password: str | int | None = Field(default=None, description="Static numeric PIN digits (e.g. '1234' or 1234). Alias: 'pin'.")
+    password_tag: str | None = Field(default=None, description="Optional PLC tag providing dynamic numeric password instead of static PIN. Alias: 'tag_name'.")
+    enabled: bool | None = Field(default=None, description="Set False to clear/disable this password group slot.")
+
+
+class LanguageSlotInput(_FlexItemModel):
+    slot: int | None = Field(default=None, description="Language slot number (1..9). Alias: 'language_number'.")
+    name: str | None = Field(default=None, description="Language display name (e.g. 'English', 'Spanish').")
+    system_language: str | None = Field(default=None, description="EA9 System Language locale (e.g. 'English (United States)', 'Spanish (Mexico)').")
+    font: str | None = Field(default=None, description="Default font family for this language (e.g. 'Arial', 'Tahoma').")
+
+
+def _dump_item(item: Any) -> Any:
+    if isinstance(item, BaseModel):
+        dumped = item.model_dump(exclude_unset=True)
+        if "actions" in dumped and isinstance(dumped["actions"], list):
+            dumped["actions"] = [_dump_item(a) for a in dumped["actions"]]
+        return dumped
+    return item
+
+
+def _dump_list(items: list[Any] | None) -> list[Any]:
+    if not items:
+        return []
+    return [_dump_item(x) for x in items]
 
 
 def create_server(
@@ -186,15 +363,16 @@ def create_server(
 
     @mcp.tool()
     def cmore_generate_tag_csv(
-        tags: list[dict[str, Any]],
+        tags: list[TagItemInput],
         output_path: str | None = None,
     ) -> dict[str, Any]:
-        """Generate a validated C-more EA9 v6.8 Tag Name Database CSV (exact 9-column schema)."""
-        val = validate_tags(tags)
+        """Generate a validated C-more EA9 v6.8 Tag Name Database CSV (exact 9-column schema; normalizes DataType names case-insensitively)."""
+        raw_tags = _dump_list(tags)
+        val = validate_tags(raw_tags)
         if output_path:
             safety.check_write_allowed("cmore_generate_tag_csv", target=output_path, is_live_panel_action=False)
             safety.backup_file(output_path, reason="pre_tag_csv")
-        csv_text = generate_tag_csv(tags, output_path=output_path)
+        csv_text = generate_tag_csv(raw_tags, output_path=output_path)
         return {
             "ok": val.valid,
             "output_path": output_path,
@@ -203,9 +381,9 @@ def create_server(
         }
 
     @mcp.tool()
-    def cmore_validate_tags(tags: list[dict[str, Any]]) -> dict[str, Any]:
-        """Validate C-more EA9 Tag Name Database records (types, duplicates, protocol IDs, addresses, string lengths)."""
-        return validate_tags(tags).to_dict()
+    def cmore_validate_tags(tags: list[TagItemInput]) -> dict[str, Any]:
+        """Validate C-more EA9 Tag Name Database records (case-insensitive types, duplicates, protocol IDs, addresses, string lengths)."""
+        return validate_tags(_dump_list(tags)).to_dict()
 
     @mcp.tool()
     def cmore_convert_domore_tags(
@@ -229,18 +407,19 @@ def create_server(
 
     @mcp.tool()
     def cmore_generate_message_csv(
-        messages: list[dict[str, Any]],
+        messages: list[MessageItemInput],
         output_path: str | None = None,
     ) -> dict[str, Any]:
         """Generate a C-more EA9 Message Database CSV. Accepts 'message_text'/'MessageText'/'text' and 'message_number'/'number'/'id' keys."""
+        raw_msgs = _dump_list(messages)
         if output_path:
             safety.check_write_allowed("cmore_generate_message_csv", target=output_path, is_live_panel_action=False)
             safety.backup_file(output_path, reason="pre_message_csv")
         warnings: list[str] = []
-        csv_text = generate_message_csv(messages, output_path=output_path, warnings_out=warnings)
+        csv_text = generate_message_csv(raw_msgs, output_path=output_path, warnings_out=warnings)
         return {
             "ok": True,
-            "count": len(messages),
+            "count": len(raw_msgs),
             "output_path": output_path,
             "warnings": warnings,
             "csv_text": csv_text,
@@ -254,21 +433,22 @@ def create_server(
 
     @mcp.tool()
     def cmore_generate_event_csv(
-        events: list[dict[str, Any]],
+        events: list[EventItemInput],
         output_path: str | None = None,
     ) -> dict[str, Any]:
         """Generate a C-more EA9 Event Manager Database CSV (Alarms, Tag triggers, Screen changes, Sounds)."""
+        raw_events = _dump_list(events)
         if output_path:
             safety.check_write_allowed("cmore_generate_event_csv", target=output_path, is_live_panel_action=False)
             safety.backup_file(output_path, reason="pre_event_csv")
-        csv_text = generate_event_csv(events, output_path=output_path)
-        return {"ok": True, "count": len(events), "output_path": output_path, "csv_text": csv_text}
+        csv_text = generate_event_csv(raw_events, output_path=output_path)
+        return {"ok": True, "count": len(raw_events), "output_path": output_path, "csv_text": csv_text}
 
     @mcp.tool()
     def cmore_plan_screen_layout(
         panel_model: str,
         screen_name: str,
-        objects: list[dict[str, Any]],
+        objects: list[HmiObjectPlacementInput],
         portrait: bool = False,
         header_height: int = 44,
         footer_height: int = 52,
@@ -280,7 +460,7 @@ def create_server(
         return generate_screen_layout_plan(
             panel_model=panel_model,
             screen_name=screen_name,
-            objects=objects,
+            objects=_dump_list(objects),
             portrait=portrait,
             header_height=header_height,
             footer_height=footer_height,
@@ -326,9 +506,9 @@ def create_server(
     def cmore_export_tag_database(
         output_csv_path: str,
         with_internal: bool = True,
-        with_unused: bool = False,
+        with_unused: bool = True,
     ) -> dict[str, Any]:
-        """Export the active C-more EA9 project's Tag Name Database to CSV (automates WinForms Export Tag Name Database)."""
+        """Export the active C-more EA9 project's Tag Name Database to CSV (`with_unused=True` by default so freshly imported tags are included)."""
         return controller.export_tag_database(
             output_csv_path=output_csv_path,
             with_internal=with_internal,
@@ -366,13 +546,17 @@ def create_server(
         name: str | None = None,
         background_screen: int | None = None,
         background_color: int | str | None = None,
+        description: str | None = None,
+        password_groups: list[int] | None = None,
     ) -> dict[str, Any]:
-        """Configure EA9 screen name, background_color (128-swatch 0..127, hex, or 'dos_blue'/'black'), and background_screen ('View' tab)."""
+        """Configure EA9 screen name, description, background_color (128-swatch 0..127, hex, or 'dos_blue'/'black'), background_screen, and optional screen password_groups (1..8)."""
         return controller.configure_screen(
             screen_number=screen_number,
             name=name,
             background_screen=background_screen,
             background_color=background_color,
+            description=description,
+            password_groups=password_groups,
         )
 
     @mcp.tool()
@@ -405,15 +589,15 @@ def create_server(
 
     @mcp.tool()
     def cmore_place_objects_batch(
-        objects: list[dict[str, Any]],
+        objects: list[HmiObjectPlacementInput],
         screen_number: int | None = None,
         dry_run: bool = False,
         disable_snap_to_grid: bool = True,
         display_grid: bool | None = None,
     ) -> dict[str, Any]:
-        """Place, style (128-color swatches, multiline '\\n', font_size, bold via Font Format Setting, leading_zeros/zero_fill, line_width, alignment, Simulate=OFF), and 1px position/size EA9 HMI objects via direct WM_COMMAND 50001..50255 + docked Property List (accepts type/tag/w/h aliases and fails fast pre-GUI)."""
+        """Place, style (128-color swatches, multiline '\\n', font_size, bold, zero_fill, image_path, multi-tag & multi-tab states/pens/visibility_tag/password_groups, Simulate=OFF), and 1px position/size EA9 HMI objects via direct WM_COMMAND 50001..50255 + docked Property List."""
         return controller.place_objects_batch(
-            objects=objects,
+            objects=_dump_list(objects),
             screen_number=screen_number,
             dry_run=dry_run,
             disable_snap_to_grid=disable_snap_to_grid,
@@ -497,7 +681,7 @@ def create_server(
         panel_ip: str | None = None,
         confirm_live_panel: bool = False,
     ) -> dict[str, Any]:
-        """Execute a live EA9 Panel menu command (information, display_screen, reboot, adjust_clock, memory_clear, data_maintenance, update_firmware)."""
+        """Execute a live EA9 Panel menu command. `information` is read-only; state-changing actions (`display_screen`, `reboot`, `adjust_clock`, `memory_clear`, `data_maintenance`, `update_firmware`, `change_ip_name`, `factory_reset`, `reset_web_server`, `web_server`, `ftp_server`) require `confirm_live_panel=True`."""
         key = f"panel.{action.strip().lower()}"
         return controller.run_menu_command(
             key,
@@ -559,7 +743,7 @@ def create_server(
 
     @mcp.tool()
     def cmore_screenshot(target: str = "main", output_path: str | None = None) -> Image:
-        """Capture an unoccluded PNG screenshot of EA-PGM.exe ('main'), active modal ('dialog'), 'simulator', or 'screen'."""
+        """Capture an unoccluded PNG screenshot of EA-PGM.exe ('main'), active modal ('dialog'), live EA9-Run HMI display ('simulator' / 'simulator_display'), Simulation Tag List window ('simulator_control' / 'simulator_tags'), or full desktop ('screen')."""
         png = controller.screenshot(target=target, output_path=output_path)
         return Image(data=png, format="png")
 
@@ -591,14 +775,14 @@ def create_server(
 
     @mcp.tool()
     def cmore_generate_event_xls(
-        events: list[dict[str, Any]],
+        events: list[EventItemInput],
         output_path: str,
         mode: str = "simple",
     ) -> dict[str, Any]:
         """Generate a native C-more EA9 v6.8 BIFF8 `.XLS` Event Manager Database (`mode='simple'` alarm rows or `mode='all'` multi-action events)."""
         safety.check_write_allowed("cmore_generate_event_xls", target=output_path, is_live_panel_action=False)
         safety.backup_file(output_path, reason="pre_event_xls")
-        return generate_event_xls(events, output_path=output_path, mode=mode)
+        return generate_event_xls(_dump_list(events), output_path=output_path, mode=mode)
 
     @mcp.tool()
     def cmore_parse_event_xls(xls_path: str) -> dict[str, Any]:
@@ -607,13 +791,13 @@ def create_server(
 
     @mcp.tool()
     def cmore_generate_message_xls(
-        messages: list[dict[str, Any]],
+        messages: list[MessageItemInput],
         output_path: str,
     ) -> dict[str, Any]:
         """Generate a native C-more EA9 v6.8 BIFF8 `.XLS` Message Database (`sheet='Message'`, 19 columns, Languages 1..9)."""
         safety.check_write_allowed("cmore_generate_message_xls", target=output_path, is_live_panel_action=False)
         safety.backup_file(output_path, reason="pre_message_xls")
-        return generate_message_xls(messages, output_path=output_path)
+        return generate_message_xls(_dump_list(messages), output_path=output_path)
 
     @mcp.tool()
     def cmore_parse_message_xls(xls_path: str) -> dict[str, Any]:
@@ -622,14 +806,14 @@ def create_server(
 
     @mcp.tool()
     def cmore_generate_address_book_xls(
-        entries: list[dict[str, Any]],
+        entries: list[AddressBookEntryInput],
         output_path: str,
         book_type: str = "mail",
     ) -> dict[str, Any]:
         """Generate a C-more EA9 Address Book `.XLS` (`book_type='mail'` -> `MailAddrBook` or `'ftp'` -> `FTPAddrBook`)."""
         safety.check_write_allowed("cmore_generate_address_book_xls", target=output_path, is_live_panel_action=False)
         safety.backup_file(output_path, reason="pre_addr_xls")
-        return generate_address_book_xls(entries, output_path=output_path, book_type=book_type)
+        return generate_address_book_xls(_dump_list(entries), output_path=output_path, book_type=book_type)
 
     @mcp.tool()
     def cmore_parse_address_book_xls(xls_path: str) -> dict[str, Any]:
@@ -644,26 +828,26 @@ def create_server(
     @mcp.tool()
     def cmore_update_language_xls(
         source_xls_path: str,
-        translations: list[dict[str, Any]],
+        translations: list[LanguageTranslationInput],
         output_xls_path: str | None = None,
     ) -> dict[str, Any]:
         """Update `Language1..Language9` translations in an exported EA9 `Language Edit` `.XLS` while preserving `Key1..Key4`."""
         target = output_xls_path or source_xls_path
         safety.check_write_allowed("cmore_update_language_xls", target=target, is_live_panel_action=False)
         safety.backup_file(target, reason="pre_lang_xls")
-        return update_language_xls(source_xls_path, translations=translations, output_xls_path=output_xls_path)
+        return update_language_xls(source_xls_path, translations=_dump_list(translations), output_xls_path=output_xls_path)
 
     @mcp.tool()
     def cmore_generate_recipe_csv(
-        columns: list[dict[str, Any] | str],
-        rows: list[dict[str, Any]],
+        columns: list[RecipeColumnInput | str],
+        rows: list[RecipeRowInput | list[Any]],
         output_path: str | None = None,
     ) -> dict[str, Any]:
-        """Generate a native C-more EA9 v6.8 UTF-16LE tab-delimited Recipe Sheet `.csv` (`!Tag:Type` headers + `'String` rows)."""
+        """Generate a native C-more EA9 v6.8 UTF-16LE tab-delimited Recipe Sheet `.csv` (`!Tag:Type` headers; `rows` accepts `{'name': 'Grade_A', 'values': {...}}` or positional `['Grade_A', val1, val2]`)."""
         if output_path:
             safety.check_write_allowed("cmore_generate_recipe_csv", target=output_path, is_live_panel_action=False)
             safety.backup_file(output_path, reason="pre_recipe_csv")
-        return generate_recipe_csv(columns=columns, rows=rows, output_path=output_path)
+        return generate_recipe_csv(columns=_dump_list(columns), rows=_dump_list(rows), output_path=output_path)
 
     @mcp.tool()
     def cmore_parse_recipe_csv(csv_path_or_text: str) -> dict[str, Any]:
@@ -821,7 +1005,7 @@ def create_server(
 
     @mcp.tool()
     def cmore_list_screens() -> dict[str, Any]:
-        """List all HMI screens in the active EA9 project (`screen_number`, `name`) from Navigation `SysListView32`."""
+        """List all HMI screens in the active EA9 project (`screen_number`, `name`, `is_startup`, `background_screen`, `has_password`, `memory_kb`, `description`)."""
         return controller.list_screens()
 
     @mcp.tool()
@@ -829,9 +1013,15 @@ def create_server(
         action: str,
         screen_number: int | None = None,
         name: str | None = None,
+        description: str | None = None,
     ) -> dict[str, Any]:
-        """Atomically create (`new`), `duplicate`, `delete`, `copy`, or `paste` an HMI screen."""
-        return controller.manage_screen(action=action, screen_number=screen_number, name=name)
+        """Atomically create (`new`, honoring explicit `screen_number` and `description`), `duplicate`, `delete`, `copy`, or `paste` an HMI screen."""
+        return controller.manage_screen(
+            action=action,
+            screen_number=screen_number,
+            name=name,
+            description=description,
+        )
 
     @mcp.tool()
     def cmore_list_screen_objects(screen_number: int | None = None) -> dict[str, Any]:
@@ -924,6 +1114,207 @@ def create_server(
             screen_number=screen_number,
             x=x,
             y=y,
+        )
+
+    # =========================================================================
+    # GROUP G (V2.2): Passwords, Multi-PLC, Languages, Clock/Protection, Logging,
+    #                 Recipe Sheet CRUD, Geometry/Overlap Inspection, Alignment,
+    #                 Libraries, Project Audit & Clean Close/Exit
+    # =========================================================================
+
+    @mcp.tool()
+    def cmore_configure_passwords(
+        groups: list[PasswordGroupInput] | None = None,
+        keypad_type: str | None = None,
+        clear_unspecified: bool = False,
+    ) -> dict[str, Any]:
+        """Automate Setup -> Configure Password (40406) for Password Groups 1..8 (static numeric PIN or PLC Tag) and return readback."""
+        return controller.configure_passwords(
+            groups=_dump_list(groups) if groups is not None else None,
+            keypad_type=keypad_type,
+            clear_unspecified=clear_unspecified,
+        )
+
+    @mcp.tool()
+    def cmore_manage_plc_devices(
+        action: str = "list",
+        device_name: str = "DEV001",
+        port: str = "Ethernet",
+        plc_protocol: str | int | None = None,
+        plc_ip: str | None = None,
+        plc_port: int | None = None,
+        poll_time_ms: int | None = None,
+        baud_rate: int | str | None = None,
+        parity: str | None = None,
+        stop_bits: int | str | None = None,
+        station_number: int | None = None,
+        new_name: str | None = None,
+    ) -> dict[str, Any]:
+        """List, add (`DEV002+` on Ethernet or `COM Port1..3` Serial), configure, rename, or delete PLC devices in Setup -> Panel Manager (40404)."""
+        return controller.manage_plc_devices(
+            action=action,
+            device_name=device_name,
+            port=port,
+            plc_protocol=plc_protocol,
+            plc_ip=plc_ip,
+            plc_port=plc_port,
+            poll_time_ms=poll_time_ms,
+            baud_rate=baud_rate,
+            parity=parity,
+            stop_bits=stop_bits,
+            station_number=station_number,
+            new_name=new_name,
+        )
+
+    @mcp.tool()
+    def cmore_configure_languages(
+        languages: list[LanguageSlotInput] | None = None,
+        default_language: int | None = None,
+    ) -> dict[str, Any]:
+        """Automate Setup -> Language (40407) for Language Slots 1..9 (`name`, `system_language`, `font`) and optional startup `default_language`."""
+        return controller.configure_languages(
+            languages=_dump_list(languages) if languages is not None else None,
+            default_language=default_language,
+        )
+
+    @mcp.tool()
+    def cmore_configure_clock_and_protection(
+        clock_source: str | None = None,
+        synchronize_schedule: str | None = None,
+        year_tag: str | None = None,
+        month_tag: str | None = None,
+        day_tag: str | None = None,
+        week_tag: str | None = None,
+        hour_tag: str | None = None,
+        minute_tag: str | None = None,
+        second_tag: str | None = None,
+        alarm_protection_enabled: bool | None = None,
+        alarm_protection_groups: list[int] | None = None,
+        auto_save_enabled: bool | None = None,
+        auto_save_minutes: int | None = None,
+        backup_save_enabled: bool | None = None,
+        backup_path: str | None = None,
+    ) -> dict[str, Any]:
+        """Automate Setup -> Clock Source (40248: Internal/External PLC tags), Alarm Log Protection (40408), and File -> Auto Save and Backup (40551)."""
+        return controller.configure_clock_and_protection(
+            clock_source=clock_source,
+            synchronize_schedule=synchronize_schedule,
+            year_tag=year_tag,
+            month_tag=month_tag,
+            day_tag=day_tag,
+            week_tag=week_tag,
+            hour_tag=hour_tag,
+            minute_tag=minute_tag,
+            second_tag=second_tag,
+            alarm_protection_enabled=alarm_protection_enabled,
+            alarm_protection_groups=alarm_protection_groups,
+            auto_save_enabled=auto_save_enabled,
+            auto_save_minutes=auto_save_minutes,
+            backup_save_enabled=backup_save_enabled,
+            backup_path=backup_path,
+        )
+
+    @mcp.tool()
+    def cmore_configure_data_logging(
+        alarm_save_to: str | None = None,
+        message_save_to: str | None = None,
+        capture_save_to: str | None = None,
+        add_header_row: bool | None = None,
+        save_sd1: bool | None = None,
+        save_sd2: bool | None = None,
+        save_usb: bool | None = None,
+        enable_all: bool | None = None,
+    ) -> dict[str, Any]:
+        """Configure EA9 Data Logging storage targets in Panel Manager (40404: `SD1`/`SD2`/`USB` + Header Row) and Database -> Log Manager (40635)."""
+        return controller.configure_data_logging(
+            alarm_save_to=alarm_save_to,
+            message_save_to=message_save_to,
+            capture_save_to=capture_save_to,
+            add_header_row=add_header_row,
+            save_sd1=save_sd1,
+            save_sd2=save_sd2,
+            save_usb=save_usb,
+            enable_all=enable_all,
+        )
+
+    @mcp.tool()
+    def cmore_manage_recipe_sheets(
+        action: str = "list",
+        sheet_name: str | None = None,
+        new_name: str | None = None,
+    ) -> dict[str, Any]:
+        """List, delete, or rename Recipe Sheets inside Database -> Recipe (40401)."""
+        return controller.manage_recipe_sheets(
+            action=action,
+            sheet_name=sheet_name,
+            new_name=new_name,
+        )
+
+    @mcp.tool()
+    def cmore_inspect_screen_objects(
+        screen_number: int | None = None,
+        include_geometry: bool = True,
+        panel_width: int | None = None,
+        panel_height: int | None = None,
+    ) -> dict[str, Any]:
+        """Inspect all objects on a screen with 1-pixel bounding-box geometry (`x`, `y`, `width`, `height`, `right`, `bottom`) and overlap/bounds analysis."""
+        return controller.inspect_screen_objects(
+            screen_number=screen_number,
+            include_geometry=include_geometry,
+            panel_width=panel_width,
+            panel_height=panel_height,
+        )
+
+    @mcp.tool()
+    def cmore_arrange_screen_objects(
+        action: str,
+        object_names: list[str] | None = None,
+        screen_number: int | None = None,
+        target_screen: int | None = None,
+    ) -> dict[str, Any]:
+        """Multi-select objects (`object_names` or all) and align (`align_left`/`align_right`/`align_top`/`align_bottom`/`align_center`/`align_middle`), distribute, match size (`same_size`/`same_width`/`same_height`), `group`/`ungroup`, z-order, or `copy_to_screen`."""
+        return controller.arrange_screen_objects(
+            action=action,
+            object_names=object_names,
+            screen_number=screen_number,
+            target_screen=target_screen,
+        )
+
+    @mcp.tool()
+    def cmore_manage_libraries(
+        library_type: str = "sound",
+        action: str = "list",
+        file_path: str | None = None,
+        part_name: str | None = None,
+        x: int = 80,
+        y: int = 80,
+    ) -> dict[str, Any]:
+        """List, import, export, or place items from EA9's `sound` (40254), `graphic` (40253), `object` (40252), or `screen` (40251) libraries."""
+        return controller.manage_libraries(
+            library_type=library_type,
+            action=action,
+            file_path=file_path,
+            part_name=part_name,
+            x=x,
+            y=y,
+        )
+
+    @mcp.tool()
+    def cmore_audit_project(check_geometry: bool = False) -> dict[str, Any]:
+        """Run a comprehensive project audit: screen inventory & startup/background links, broken references, unused user tags, runtime memory, and optional screen overlap scan."""
+        return controller.audit_project(check_geometry=check_geometry)
+
+    @mcp.tool()
+    def cmore_close_project(
+        save_changes: bool = False,
+        exit_app: bool = False,
+        stop_simulator: bool = False,
+    ) -> dict[str, Any]:
+        """Cleanly close the active `.eap9` project (40363) or exit `EA-PGM.exe` (57665), optionally stopping `EA-Run.exe` and handling 'Save changes?' prompts zero-touch."""
+        return controller.close_project(
+            save_changes=save_changes,
+            exit_app=exit_app,
+            stop_simulator=stop_simulator,
         )
 
     # =========================================================================

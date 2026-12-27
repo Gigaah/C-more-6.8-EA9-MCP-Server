@@ -278,6 +278,22 @@ CMORE_PROTOCOLS: dict[int, dict[str, Any]] = {
         "default_port": 28784,
         "notes": "DirectLOGIC / Do-more DL-memory ECOM Ethernet.",
     },
+    113: {
+        "protocol_id": 113,
+        "name": "AutomationDirect CLICK Ethernet",
+        "driver": "Modbus_TCP",
+        "transport": "Ethernet",
+        "default_port": 502,
+        "notes": "Native CLICK Ethernet driver (DL Modbus Click Ethernet; supports X001, Y001, C1, DS1, DD1, DF1, TXT1).",
+    },
+    107: {
+        "protocol_id": 107,
+        "name": "AutomationDirect CLICK Serial",
+        "driver": "Modbus_RTU",
+        "transport": "Serial",
+        "default_port": None,
+        "notes": "Native CLICK Serial RS-232/RS-485 driver (DL Modbus Click; supports X001, Y001, C1, DS1, DD1, DF1, TXT1).",
+    },
     100: {
         "protocol_id": 100,
         "name": "AutomationDirect K-Sequence",
@@ -384,6 +400,70 @@ CMORE_DATA_TYPES: dict[str, dict[str, Any]] = {
     "ASCII_String": {"bits": 8, "signed": False, "category": "string", "default_count": 16},
 }
 
+_DATA_TYPE_ALIASES: dict[str, str] = {
+    "discrete": "Discrete",
+    "bool": "Discrete",
+    "boolean": "Discrete",
+    "bit": "Discrete",
+    "bcd_int_16": "BCD_int_16",
+    "bcd16": "BCD_int_16",
+    "bcd_16": "BCD_int_16",
+    "bcd_int_32": "BCD_int_32",
+    "bcd32": "BCD_int_32",
+    "bcd_32": "BCD_int_32",
+    "unsigned_int_16": "Unsigned_int_16",
+    "uint16": "Unsigned_int_16",
+    "uint_16": "Unsigned_int_16",
+    "u16": "Unsigned_int_16",
+    "word": "Unsigned_int_16",
+    "uint": "Unsigned_int_16",
+    "unsigned_int_32": "Unsigned_int_32",
+    "uint32": "Unsigned_int_32",
+    "uint_32": "Unsigned_int_32",
+    "u32": "Unsigned_int_32",
+    "udint": "Unsigned_int_32",
+    "dword": "Unsigned_int_32",
+    "signed_int_16": "Signed_int_16",
+    "int16": "Signed_int_16",
+    "int_16": "Signed_int_16",
+    "s16": "Signed_int_16",
+    "int": "Signed_int_16",
+    "short": "Signed_int_16",
+    "signed_int_32": "Signed_int_32",
+    "int32": "Signed_int_32",
+    "int_32": "Signed_int_32",
+    "s32": "Signed_int_32",
+    "dint": "Signed_int_32",
+    "sdword": "Signed_int_32",
+    "long": "Signed_int_32",
+    "floating_pt_32": "Floating_PT_32",
+    "float_pt_32": "Floating_PT_32",
+    "float32": "Floating_PT_32",
+    "float_32": "Floating_PT_32",
+    "f32": "Floating_PT_32",
+    "float": "Floating_PT_32",
+    "real": "Floating_PT_32",
+    "ascii_string": "ASCII_String",
+    "asciistring": "ASCII_String",
+    "string": "ASCII_String",
+    "str": "ASCII_String",
+    "ascii": "ASCII_String",
+    "text": "ASCII_String",
+}
+
+
+def normalize_cmore_data_type(raw_type: Any) -> str:
+    """Normalize case-insensitive C-more EA9 DataType names and common PLC type aliases to canonical EA9 CSV spelling."""
+    if raw_type is None:
+        return "Discrete"
+    s = str(raw_type).strip()
+    if not s:
+        return "Discrete"
+    if s in CMORE_DATA_TYPES:
+        return s
+    key = s.lower().replace("-", "_").replace(" ", "_")
+    return _DATA_TYPE_ALIASES.get(key, s)
+
 DOMORE_BLOCK_TO_CMORE_TYPE: dict[str, str] = {
     "X": "Discrete",
     "Y": "Discrete",
@@ -470,10 +550,10 @@ CMORE_HMI_OBJECTS: dict[str, dict[str, Any]] = {
     "Dynamic Text": {"dll": "EADynamicText.dll", "category": "Text", "cmd_id": 50202, "default_w": 120, "default_h": 80},
     "Bitmap Text": {"dll": "EAImageText.dll", "category": "Text", "cmd_id": 50210, "default_w": 120, "default_h": 80},
     "Text Entry": {"dll": "EATextEntry.dll", "category": "Text", "cmd_id": 50220, "default_w": 120, "default_h": 80},
-    # Clock (50230..50232)
+    # Clock (50230..50231; note EACalender 50232 in EA_.ini is an unshipped stub in Ver 6.81, so Calendar maps to EADigitalClock 50231 in Date mode!)
     "Analog Clock": {"dll": "EAAnalogClock.dll", "category": "Clock", "cmd_id": 50230, "default_w": 120, "default_h": 80},
     "Digital Clock": {"dll": "EADigitalClock.dll", "category": "Clock", "cmd_id": 50231, "default_w": 120, "default_h": 80},
-    "Calendar": {"dll": "EADigitalClock.dll", "category": "Clock", "cmd_id": 50232, "default_w": 120, "default_h": 80},
+    "Calendar": {"dll": "EADigitalClock.dll", "category": "Clock", "cmd_id": 50231, "default_w": 120, "default_h": 80, "preset_clock_mode": "date"},
     # Control / Screen Navigation (50240..50242)
     "Screen Change Pushbutton": {"dll": "EAChangeScreen.dll", "category": "Screen", "cmd_id": 50240, "default_w": 120, "default_h": 80},
     "Screen Selector": {"dll": "EAScreenSelector.dll", "category": "Screen", "cmd_id": 50241, "default_w": 120, "default_h": 80},
@@ -821,7 +901,6 @@ TAG_REQUIRED_HMI_OBJECTS: set[str] = {
     "Dynamic Bitmap",
     "Multi-State Bitmap",
     "Animation Bitmap",
-    "Screen Selector",
 }
 
 # Includes backwards-compatible aliases from EA7 v2.78 ('Multi-State Indicator', 'Bar Meter', 'Alarm History', etc.)

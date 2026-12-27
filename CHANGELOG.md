@@ -2,6 +2,39 @@
 
 All notable changes to `cmore-ea9-programmer-mcp` are documented in this file.
 
+## [2.2.0] - 2026-12-27
+
+### Added
+- **11 New Zero-Touch Subsystems (`74` -> `85` Tools, Live-Verified on `EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe`)**:
+  - `cmore_configure_passwords`: Automates `Setup -> Configure Password` (`40406`) for Password Groups `1..8` (static numeric PIN or dynamic PLC Tag) with full group readback.
+  - `cmore_manage_plc_devices`: Lists, adds (`DEV002+` on Ethernet or `COM Port1..3` Serial), configures (protocol, IP/port, poll time, baud/parity/stop bits/station), renames, or deletes PLC devices in `Panel Manager` (`40404`).
+  - `cmore_configure_languages`: Automates `Setup -> Language` (`40407`) for Language Slots `1..9` (`name`, `system_language`, `font`) plus startup `default_language`.
+  - `cmore_configure_clock_and_protection`: Automates `Setup -> Clock Source` (`40248`), `Setup -> Alarm Log Protection` (`40408`), and `File -> Auto Save and Backup` (`40551`).
+  - `cmore_configure_data_logging`: Automates `Panel Manager` (`40404`: Alarm/Message/Capture `SD1`/`SD2`/`USB` + Header Row) and `Database -> Log Manager` (`40635`).
+  - `cmore_manage_recipe_sheets`: Lists, deletes, and renames Recipe Sheets in `Database -> Recipe` (`40401`).
+  - `cmore_inspect_screen_objects`: Reads 1-pixel bounding-box geometry (`x`, `y`, `width`, `height`, `right`, `bottom`) from EA9's docked `Property List` and reports foreground widget overlaps & out-of-bounds coordinates.
+  - `cmore_arrange_screen_objects`: Multi-selects objects and executes alignment (`align_left`/`right`/`top`/`bottom`/`center`/`middle`), distribution, size matching (`same_size`/`same_width`/`same_height`), `group`/`ungroup`, z-order, or `copy_to_screen`.
+  - `cmore_manage_libraries`: Lists, imports, exports, and places items from EA9's `sound` (`40254`), `graphic` (`40253`), `object` (`40252`), and `screen` (`40251`) libraries.
+  - `cmore_audit_project`: Runs a structured project validation & navigation flow audit (7-column screen table, startup/background dependencies, broken references, unused user tags, runtime memory, and optional screen overlap scan).
+  - `cmore_close_project`: Cleanly closes the active `.eap9` project (`40363`) or exits `EA-PGM.exe` (`57665`), optionally stopping `EA-Run.exe` and handling `"Save changes?"` dialogs zero-touch.
+- **Rich Typed MCP Item Schemas**: Replaced opaque `items: {"type": "object"}` across all dict-array tools with typed Pydantic `BaseModel` schemas (`extra="allow"`) documenting every field and alias on turn 1.
+- **Native CLICK PLC Protocols (`113` & `107`)**: Added `113` (`AutomationDirect CLICK Ethernet`) and `107` (`AutomationDirect CLICK Serial`) to `CMORE_PROTOCOLS`.
+
+### Fixed
+- **Deterministic `cmore_set_grid_options` on MFC `CMFCToolBar`**: Replaces broken Win32 `GetMenu(hwnd) == 0` checks with live `View` Toolbar (`cid=269`) Office2007 checked-button pixel state readback for `Display Grid` (`40193`) and `Snap Objects to Grid` (`40194`).
+- **Project-Wide Tag Inventory & `with_unused=True` Export Default**: `cmore_get_project_diagnostics` now reads project-wide `Tag Name Database` (`40396`) tag counts (`plc_tags`, `internal_tags`, `system_tags`, `used`/`unused`) alongside active-screen `Tag Cross Reference` (`40395`), and `cmore_export_tag_database` defaults to `with_unused=True`.
+- **Mixed `<INTERNAL>` + PLC Tag Import**: `cmore_import_tag_database` selects `radioButton_Device_All` (`Use Devices in File`) whenever a CSV mixes `<INTERNAL>` and PLC tags (with automatic temporary CSV remap if `device_name` overrides the file's PLC device).
+- **PLC Tag Bridge & Offline Generator Hardening**:
+  - Case-insensitive `normalize_cmore_data_type()` across `generate_tag_csv` & `validate_tags` (accepting `FLOAT_PT_32`, `REAL`, `BOOL`, `DINT`, `INT`, `WORD`, `STRING`, etc.).
+  - Fixed Do-more Symbolic (`2511`/`2501`) nickname preservation when nicknames start with type prefixes (e.g. `"TimerAcc"`).
+  - Automatic CLICK -> 6-digit 1-origin Modbus (`100001`, `400001`, `428673`, etc.) translation when `protocol_id in (200, 211)`.
+  - Case-insensitive Event XLS `mode='all'` action types + `ValueError` on unknown action types, FTP/Mail Address Book `ip`/`folder` aliases + non-empty address validation, and Recipe CSV positional row lists & case-insensitive tag keys.
+- **Screen Management, Keypad Mode Recovery, Multi-Tag/Bitmap Objects & Simulator**:
+  - `cmore_manage_screen(action="new")` sets explicit `screen_number` (`Edit 1311` / `Spin 1313`) and `description` (`Edit 1314`); `cmore_configure_screen` supports `description` & `password_groups`; `cmore_list_screens` returns full 7-column metadata; `cmore_switch_screen` auto-exits `Define Keypad` mode (`#11000+`) and verifies exact screen activation.
+  - Unescaped literal `"\\n"` captions; fixed `Rectangle`/`Triangle` `uiColorPalette_FillOff` swatch, `Multi-State Text Indicator` state `0` (`uiNumericTextBox_MessageNumber`) & `BlankMessage` default, `Calendar` (`50231` Date mode), `Screen Selector` tagless validation, `Static Bitmap`/`Bitmap Button`/`Dynamic Bitmap` `image_path`, all dual/multi-tag objects (`Indicator Button`, `Valve Indicator`, `Switch`, `Increment/Decrement Value`, `PID Faceplate`, `Text Entry`), `Line Trend Graph` `log_data`, and partial `x`/`y`/`width`/`height` moves in `cmore_modify_screen_object`.
+  - `cmore_launch_simulator` auto-tiles `EA9-Run` and `Simulation` Tag List side-by-side; `cmore_screenshot(target="simulator")` captures `EA9-Run` display while `target="simulator_tags"` / `"simulator_control"` captures the Tag List window.
+  - Added all 5 remaining state-changing panel commands (`change_ip_name`, `factory_reset`, `reset_web_server`, `web_server`, `ftp_server`) to `LIVE_PANEL_COMMANDS` while keeping `panel.information` read-only.
+
 ## [2.1.0] - 2026-12-27
 
 ### Fixed
