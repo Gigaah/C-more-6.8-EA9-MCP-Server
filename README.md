@@ -1,6 +1,6 @@
 # C-more 6.8 EA9 MCP Server
 
-Production Windows 11 **Model Context Protocol (MCP)** server (`v2.4.0` — **91 tools, 4 resources, 3 prompts**) for automating **AutomationDirect C-more Programming Software Ver 6.8** (`C-more_EA9_V6\EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe` Project Simulator) across **C-more EA9 Series Touch Panels & Headless HDMI HMIs** (`EA9-T6CL-R`, `EA9-T6CL`, `EA9-T7CL-R`, `EA9-T7CL`, `EA9-T8CL`, `EA9-T10CL`, `EA9-T10WCL`, `EA9-T12CL`, `EA9-T15CL-R`, `EA9-T15CL`, `EA9-RHMI`) in **Google Antigravity**, Claude Desktop, and Cursor.
+Production Windows 11 **Model Context Protocol (MCP)** server (`v2.5.0` — **91 tools, 4 resources, 3 prompts**) for automating **AutomationDirect C-more Programming Software Ver 6.8** (`C-more_EA9_V6\EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe` Project Simulator) across **C-more EA9 Series Touch Panels & Headless HDMI HMIs** (`EA9-T6CL-R`, `EA9-T6CL`, `EA9-T7CL-R`, `EA9-T7CL`, `EA9-T8CL`, `EA9-T10CL`, `EA9-T10WCL`, `EA9-T12CL`, `EA9-T15CL-R`, `EA9-T15CL`, `EA9-RHMI`) in **Google Antigravity**, Claude Desktop, and Cursor.
 
 Built on top of the battle-tested **C-more v2.78 (EA7) V5.1 MCP Server** and every live lesson learned across 6 dense-screen HMI test passes — upgraded for C-more 6.8's `.eap9` projects, direct Win32 object creation commands (`50001..50255`), `.NET WinForms` (`ManagedPPG_EA*.dll`) property dialogs, and docked `DataGridView` `Property List`.
 
@@ -8,16 +8,16 @@ Coexists cleanly alongside **`cmore-programmer`** (EA7 v2.78) and **`domore-desi
 
 ---
 
-## One-Click Windows 11 Installation (`V2.4`)
+## One-Click Windows 11 Installation (`V2.5`)
 
 Double-click the single-file self-extracting installer in [`dist/`](dist/) (runs as a standard Windows user — **zero UAC elevation required**):
 
-- **Installer:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.4.cmd`](dist/C-more-6.8-EA9-MCP-InstallerV2.4.cmd)
-- **Revision & Checksum History:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt)
+- **Installer:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.5.cmd`](dist/C-more-6.8-EA9-MCP-InstallerV2.5.cmd)
+- **Revision & Checksum History:** [`dist/C-more-6.8-EA9-MCP-InstallerV2.5-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.5-Revision-Notes--And-SHA256-Hashes.txt)
 
 Verify integrity in Windows PowerShell:
 ```powershell
-Get-FileHash .\dist\C-more-6.8-EA9-MCP-InstallerV2.4.cmd -Algorithm SHA256
+Get-FileHash .\dist\C-more-6.8-EA9-MCP-InstallerV2.5.cmd -Algorithm SHA256
 ```
 
 The 6-stage `SmartInstaller.ps1` wizard automatically:
@@ -30,7 +30,7 @@ The 6-stage `SmartInstaller.ps1` wizard automatically:
 
 ---
 
-## Core Capabilities (V2.4 — 91 Tools, 100% Zero-Touch Verified)
+## Core Capabilities (V2.5 — 91 Tools, 100% Zero-Touch Verified)
 
 ### 1. Hybrid CSV + BIFF8 `.XLS` + UTF-16 Recipe Engines, Live Tag CRUD & Expanded PLC Tag Bridges
 - **Verified 9-Column C-more EA9 v6.8 Tag CSV Engine & Live Tag DB CRUD** (`cmore_generate_tag_csv`, `cmore_parse_tag_csv`, `cmore_validate_tags`, `cmore_import_tag_database`, `cmore_export_tag_database`, `cmore_manage_tags`):
@@ -64,8 +64,8 @@ The 6-stage `SmartInstaller.ps1` wizard automatically:
 
 ```text
 ├── dist/
-│   ├── C-more-6.8-EA9-MCP-InstallerV2.4.cmd
-│   └── C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt
+│   ├── C-more-6.8-EA9-MCP-InstallerV2.5.cmd
+│   └── C-more-6.8-EA9-MCP-InstallerV2.5-Revision-Notes--And-SHA256-Hashes.txt
 ├── src/cmore_ea9_programmer_mcp/
 │   ├── server.py             # FastMCP server (91 tools, 4 resources, 3 prompts, HTTP port 8767)
 │   ├── cmore_controller.py   # High-level EA-PGM.exe v6.8 & EA-Run.exe orchestration
@@ -106,8 +106,14 @@ To rebuild the single-file self-extracting `.cmd` installer after making changes
 
 ---
 
-## Revision History (`V1.0` -> `V2.4`)
+## Revision History (`V1.0` -> `V2.5`)
 
+- **`V2.5` (`v2.5.0` — 2026-12-27) — 100% Zero-Touch `91 / 91` Live Verification Hardening & 3x Faster WinForms Dialog/XRef Engine:**
+  - Live-verified all `91 / 91` MCP tools and `4 / 4` resources end-to-end against `EA-PGM.exe` `v6.81.0.0` and `EA-Run.exe` `v6.81.0.0` on Windows 11 4K `250%` HiDPI (`dpi_scale = 2.5`) across a 4-screen, 41-object bilingual `EA9-T10WCL` (`1024x600`) industrial HMI project and resolved all 4 zero-touch edge cases.
+  - **3x Faster Full-Project Cross-Reference & WinForms Property Readback (`cmore_inspect_cross_reference_and_flow`, `cmore_inspect_object_properties`)**: Replaced cross-process UIA COM tree walks in `read_ea9_object_dialog` with direct `.NET WinForms` `WM_GETCONTROLNAME` HWND scanning (`~100 ms`/tab vs `~1.4 s`/tab) + direct `button_Cancel` HWND dismissal + deterministic `TabPage` readiness polling, skipped pure static non-tag/non-navigation shapes during cross-reference scans, and wired `export_event_manager`'s `exported_path` into `event_count_scanned` — cutting 40+ object full-project scans from `>180 s` down to `<60 s`.
+  - **Scroll- & Occlusion-Proof Subset Multi-Select (`cmore_arrange_screen_objects`)**: Multi-selects named `object_names` directly inside EA9's `Object Layer List` (`SysListView32` `cid=40464` with `LVM_ENSUREVISIBLE` + HiDPI `ListItem` row coordinates offset past Eye/Lock columns) so objects scrolled below the canvas viewport or behind docked panes align accurately in `<0.4 s`.
+  - **`Radio Button` (`50012`) Word & Discrete Tag Binding (`cmore_place_objects_batch`, `cmore_modify_screen_object`)**: Bound `uiTagControl1..16` (no underscore) across both `radioButton_TagAssign_Word` (`tag_name`) and `radioButton_TagAssign_Discrete` (`step_tags`), with `primary_tag` readback support.
+  - **Custom-Named `QR` Widget `Language Edit` `.XLS` Auto-Sanitization (`cmore_update_language_xls`, `cmore_import_language_edit`)**: Detects all `QR` widgets regardless of custom `object_name` (via `Key3='LabelText'`, `Language1='QR'`), auto-sanitizes EA9 v6.81's 46-char factory URL in `Language2..9` across all 256 `Text` + `EmbeddedDataArray` rows (including raw `cmore_import_language_edit` staging), and silences `xlrd` OLE2 stdout warnings for MCP stdio safety.
 - **`V2.4` (`v2.4.0` — 2026-12-27) — 6 New Section 4 Zero-Touch Tools (`85` -> `91` Tools), Rockwell `.L5K`/`.L5X` Bridge & Extended Subsystems:**
   - Added **6 new tools**: `cmore_inspect_object_properties` (non-mutating multi-tab dialog & 1px geometry readback), `cmore_manage_tags` (direct `Tag Name Database` `40396` `list`/`add`/`edit`/`rename` with automatic bound-widget propagation/`delete`/`delete_unused`), `cmore_inspect_cross_reference_and_flow` (`TagName -> [{screen_number, object_name, object_type, property}]` across screens + Event Manager `.XLS` and BFS `orphan_screens` navigation graph), `cmore_save_protected_project` (`40292` read-only OEM deployment copy), `cmore_configure_custom_keypad` (`40403` `#11000..#11005` & `#11400..#11405` virtual keypads), and `cmore_convert_l5k_tags` (Allen-Bradley Studio 5000 `.L5K`/`.L5X`/Tag CSV & Micro800 CCW CSV converter for Protocols `409`, `415`, `413`).
   - Extended `cmore_place_objects_batch` & `cmore_modify_screen_object` (+36 `HmiObjectPlacementInput` schema fields covering `Analog Meter` scale/Alarm Band, `Bar/Circle Meter`, `Slider`, `Numeric Entry` entry limits/prefix/suffix/header, `Radio Button`, `Step Switch`, `Tri-State Switch`, `Thumbwheel`, `Screen Selector`, `Key Button`, `Multi-State Bitmap`, `Animation Bitmap`, `Frame`, and `Set Language`), added Dual-Ethernet Port 2 (`EA-ECOM`) support to `cmore_configure_panel_network`, and added `enter_password` + `ack_alarm` to `cmore_simulator_control`.
@@ -133,7 +139,7 @@ To rebuild the single-file self-extracting `.cmd` installer after making changes
 - **`V1.0` (`v1.0.0` — 2026-12-26) — Initial Production Release (`41` Tools):**
   - Direct Win32 object creation (`50001..50255`), `.NET WinForms` (`ManagedPPG_EA*.dll`) non-blocking dialog engine, sub-second 1px `Property List` `DataGridView` geometry, 9-column EA9 Tag CSV two-step Import/Export, hardware safety interlocks, and single-file Windows 11 self-extracting `.cmd` installer.
 
-Full release notes & SHA-256 checksum history: [`CHANGELOG.md`](CHANGELOG.md) and [`dist/C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt).
+Full release notes & SHA-256 checksum history: [`CHANGELOG.md`](CHANGELOG.md) and [`dist/C-more-6.8-EA9-MCP-InstallerV2.5-Revision-Notes--And-SHA256-Hashes.txt`](dist/C-more-6.8-EA9-MCP-InstallerV2.5-Revision-Notes--And-SHA256-Hashes.txt).
 
 ## License
 

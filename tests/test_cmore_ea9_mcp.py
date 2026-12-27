@@ -890,7 +890,7 @@ def test_v23_zero_touch_regressions(tmp_path: Path) -> None:
     import cmore_ea9_programmer_mcp as pkg
     from cmore_ea9_programmer_mcp.server import HmiObjectPlacementInput
 
-    assert pkg.__version__ == "2.4.0"
+    assert pkg.__version__ == "2.5.0"
 
     # 1. Event XLS action aliases ('Beep', 'PopupMessage', 'Backlight Off')
     evt_v23 = tmp_path / "evt_v23.xls"
@@ -1122,5 +1122,99 @@ def test_v24_section4_tools_and_l5k_bridge(tmp_path: Path) -> None:
     assert sim_pw["ok"] is True and sim_pw["unlocked"] is True
     sim_ack = ctrl.simulator_control("ack_alarm")
     assert sim_ack["ok"] is True
+
+
+def test_v25_zero_touch_live_verification_fixes(tmp_path: Path) -> None:
+    import xlwt
+
+    from cmore_ea9_programmer_mcp.cmore_xls_recipe import parse_language_xls, update_language_xls
+
+    # 1. Custom-named QR widget ('QR_ASSET') factory URL sanitization & Text -> EmbeddedDataArray propagation
+    src_lang = tmp_path / "lang_qr_custom.xls"
+    wb = xlwt.Workbook()
+    ws = wb.add_sheet("Lang")
+    headers = [
+        "Key1",
+        "Key2",
+        "Key3",
+        "Language1",
+        "Language2",
+        "Language3",
+        "Language4",
+        "Language5",
+        "Language6",
+        "Language7",
+        "Language8",
+        "Language9",
+        "Key4",
+    ]
+    for c_idx, h in enumerate(headers):
+        ws.write(0, c_idx, h)
+    ws.write(1, 0, "***** DO NOT MODIFY *****")
+    factory_url = "https://www.automationdirect.com/adc/Home/Home"
+    rows_data = [
+        ["Dashboard", "HDR_TITLE", "Text", "MAIN DASHBOARD", "STATIC TEXT", *([""] * 7), "0000000001"],
+        ["Dashboard", "CUSTOM_QR_BADGE", "LabelText", "QR", "QR", *(["QR"] * 7), "0000000002"],
+        ["Dashboard", "CUSTOM_QR_BADGE", "Text", "https://plant.local/ext1", *([factory_url] * 8), "0000000003"],
+        ["Dashboard", "CUSTOM_QR_BADGE", "EmbeddedDataArray", "https://plant.local/ext1", *([factory_url] * 8), "0000000004|0"],
+    ]
+    for r_idx, row in enumerate(rows_data, start=2):
+        for c_idx, val in enumerate(row):
+            ws.write(r_idx, c_idx, val)
+    wb.save(str(src_lang))
+
+    out_lang = tmp_path / "lang_qr_sanitized.xls"
+    upd = update_language_xls(
+        src_lang,
+        translations=[{"Key4": "0000000001", "Language2": "PANEL PRINCIPAL"}],
+        output_xls_path=out_lang,
+    )
+    assert upd["ok"] is True
+    assert upd["updated_rows"] == 1
+    parsed = parse_language_xls(out_lang)
+    by_k4 = {r["Key4"]: r for r in parsed["records"]}
+    assert by_k4["0000000001"]["Language2"] == "PANEL PRINCIPAL"
+    # Both Text and EmbeddedDataArray rows on custom-named QR object must auto-sanitize Language2..9!
+    for qr_k4 in ("0000000003", "0000000004|0"):
+        for lang_i in range(2, 10):
+            assert by_k4[qr_k4][f"Language{lang_i}"] == "https://plant.local/ext1"
+
+    # Explicit (Key1, Key2, 'Text') translation on QR object also propagates to EmbeddedDataArray rows
+    out_lang2 = tmp_path / "lang_qr_explicit.xls"
+    update_language_xls(
+        out_lang,
+        translations=[
+            {
+                "Key1": "Dashboard",
+                "Key2": "CUSTOM_QR_BADGE",
+                "Key3": "Text",
+                "Language2": "https://plant.local/es",
+            }
+        ],
+        output_xls_path=out_lang2,
+    )
+    parsed2 = parse_language_xls(out_lang2)
+    by_k4_2 = {r["Key4"]: r for r in parsed2["records"]}
+    assert by_k4_2["0000000003"]["Language2"] == "https://plant.local/es"
+    assert by_k4_2["0000000004|0"]["Language2"] == "https://plant.local/es"
+
+    # 2. Controller: arrange_screen_objects via Object Layer List multi-select & raw import_language_edit QR staging
+    cfg = ServerConfig(backup_root=str(tmp_path / "b"), audit_log_path=str(tmp_path / "a.jsonl"))
+    backend = MockUIABackend()
+    ctrl = CmoreController(cfg, SafetyManager(cfg), backend=backend)
+
+    arr_ok = ctrl.arrange_screen_objects("align_top", object_names=["PushButton1", "NumericDisplay1"])
+    assert arr_ok["ok"] is True
+    assert arr_ok["selected_objects"] == ["PushButton1", "NumericDisplay1"]
+
+    arr_missing = ctrl.arrange_screen_objects("align_top", object_names=["PushButton1", "DoesNotExist"])
+    assert arr_missing["ok"] is False
+    assert "DoesNotExist" in arr_missing["error"]
+
+    imp_raw = ctrl.import_language_edit(str(src_lang))
+    assert imp_raw["ok"] is True
+    assert imp_raw.get("qr_factory_url_sanitized") is True
+    assert imp_raw["xls_path"] == str(src_lang)
+
 
 

@@ -59,7 +59,7 @@ logging.basicConfig(
 logger = logging.getLogger("cmore_ea9_programmer_mcp")
 
 SERVER_INSTRUCTIONS = """
-You are connected to the C-more Programming Software Ver 6.8 (EA9 Series Panels) MCP Server V2.4 on Windows 11 (91 tools, 4 resources, 3 prompts).
+You are connected to the C-more Programming Software Ver 6.8 (EA9 Series Panels) MCP Server V2.5 on Windows 11 (91 tools, 4 resources, 3 prompts).
 
 Core Workflows & Architecture (Verified on C-more_EA9_V6 / EA-PGM.exe Ver 6.81.0.0 & EA-Run.exe):
 1. INSPECT, CREATE, PROTECT & CLOSE PROJECTS ATOMICALLY:

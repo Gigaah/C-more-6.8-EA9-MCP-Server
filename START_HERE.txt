@@ -3,7 +3,7 @@
 ========================================================================
 
 HOW TO INSTALL:
-  * Single-file installer: Double-click C-more-6.8-EA9-MCP-InstallerV2.4.cmd
+  * Single-file installer: Double-click C-more-6.8-EA9-MCP-InstallerV2.5.cmd
   * Or from extracted folder: Double-click INSTALL.bat
 
 WHAT THE INSTALLER DOES:

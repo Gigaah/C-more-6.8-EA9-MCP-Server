@@ -1,10 +1,10 @@
-"""Build self-contained Windows 11 V2.4 single-file installer and revision/SHA-256 history into dist/.
+"""Build self-contained Windows 11 V2.5 single-file installer and revision/SHA-256 history into dist/.
 
 Matches Do-more Designer MCP V4.3 & C-more 2.78 SP2 MCP V5.1 packaging conventions:
-  1. dist/C-more-6.8-EA9-MCP-InstallerV2.4.cmd
+  1. dist/C-more-6.8-EA9-MCP-InstallerV2.5.cmd
      Single-file self-extracting Windows 11 installer (pure ASCII + CRLF,
      SHA-256 verified embedded payload, launches scripts/SmartInstaller.ps1 directly).
-  2. dist/C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt
+  2. dist/C-more-6.8-EA9-MCP-InstallerV2.5-Revision-Notes--And-SHA256-Hashes.txt
      Complete revision notes history and SHA-256 hashes (pure ASCII + CRLF).
 """
 
@@ -19,8 +19,8 @@ import textwrap
 import zipfile
 from pathlib import Path
 
-RELEASE_VERSION = "V2.4"
-PACKAGE_VERSION = "2.4.0"
+RELEASE_VERSION = "V2.5"
+PACKAGE_VERSION = "2.5.0"
 PAYLOAD_BEGIN = ":::CMORE_EA9_PAYLOAD_ZIP_BEGIN:::"
 PAYLOAD_END = ":::CMORE_EA9_PAYLOAD_ZIP_END:::"
 
@@ -40,6 +40,8 @@ LEGACY_DIST_FILENAMES: set[str] = {
     "C-more-6.8-EA9-MCP-InstallerV2.2-Revision-Notes--And-SHA256-Hashes.txt",
     "C-more-6.8-EA9-MCP-InstallerV2.3.cmd",
     "C-more-6.8-EA9-MCP-InstallerV2.3-Revision-Notes--And-SHA256-Hashes.txt",
+    "C-more-6.8-EA9-MCP-InstallerV2.4.cmd",
+    "C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt",
 }
 
 # Files that MUST have Windows CRLF (\r\n) line endings inside the bundle
@@ -269,13 +271,53 @@ def format_revision_notes_and_hashes(
         "================================================================================",
         "",
         "--------------------------------------------------------------------------------",
-        "VERSION 2.4 (2026-12-27) -- 6 New Zero-Touch Tools (91 Total) & L5K/L5X Bridge",
+        "VERSION 2.5 (2026-12-27) -- 100% Zero-Touch 91/91 Live Verification Hardening",
         "--------------------------------------------------------------------------------",
         "File Names & SHA-256 Hashes:",
         f"  * {SINGLE_FILE_FILENAME} ({cmd_size_bytes:,} bytes)",
         f"      SHA-256          : {cmd_sha256}",
         f"      Embedded Payload : {payload_sha256}",
         f"  * {REVISION_NOTES_FILENAME}",
+        "  * Standalone .zip    : Not generated (single-file .cmd only)",
+        "",
+        "Zero-Touch Fixes & Performance Hardening in V2.5 (91/91 Tools Verified Live):",
+        "  1. 3x Faster WinForms Dialog Readback & Full-Project Cross-Reference:",
+        "     - Replaced recursive pywinauto UIA COM tree walks in read_ea9_object_dialog",
+        "       with direct Win32 WM_GETCONTROLNAME child-HWND scanning (~100 ms/tab vs",
+        "       ~1.4 s/tab), direct button_Cancel HWND dismissal, and deterministic",
+        "       TabPage readiness polling (ensuring 16-pen Line Trend Graph 'Pen' tabs",
+        "       finish creating ~400 controls before readback).",
+        "     - Skipped pure static non-tag/non-navigation shapes and 'Password' tab",
+        "       switches during cmore_inspect_cross_reference_and_flow (cutting 40+",
+        "       object multi-screen scans from >180 s down to <60 s) and wired",
+        "       export_event_manager's exported_path into event_count_scanned.",
+        "     - Added automatic Property List focus commit + single 40179 retry in",
+        "       cmore_inspect_object_properties right after inline cell edits.",
+        "  2. Scroll- & Occlusion-Proof Subset Multi-Select (cmore_arrange_screen_objects):",
+        "     - Multi-selects named object_names directly inside EA9's docked Object",
+        "       Layer List (SysListView32 cid=40464 with LVM_ENSUREVISIBLE + 250% HiDPI",
+        "       ListItem row clicks offset past Eye/Hide and Lock icon columns) so",
+        "       widgets below the visible canvas viewport align accurately in <0.4 s.",
+        "  3. Radio Button (50012) Word & Discrete Tag Binding:",
+        "     - Wired uiTagControl1..uiTagControl16 (no underscore) in EARadioButton.dll",
+        "       across both radioButton_TagAssign_Word (tag_name) and",
+        "       radioButton_TagAssign_Discrete (step_tags), broadened dynamic tag",
+        "       container matching to uiTagControl*, and added primary_tag readback.",
+        "  4. Custom-Named QR Widget Language Edit .XLS Auto-Sanitization & Stdio Safety:",
+        "     - Detects all QR widgets regardless of custom object_name (Key3='LabelText'",
+        "       & Language1='QR'), replaces EA9 v6.81's 46-char factory URL in",
+        "       Language2..Language9 across all 256 Text + EmbeddedDataArray rows, auto-",
+        "       stages raw .XLS imports in cmore_import_language_edit, and silences xlrd",
+        "       OLE2 stdout warnings for strict MCP stdio JSON-RPC safety.",
+        "",
+        "--------------------------------------------------------------------------------",
+        "VERSION 2.4 (2026-12-27) -- 6 New Zero-Touch Tools (91 Total) & L5K/L5X Bridge",
+        "--------------------------------------------------------------------------------",
+        "File Names & SHA-256 Hashes:",
+        "  * C-more-6.8-EA9-MCP-InstallerV2.4.cmd (341,708 bytes)",
+        "      SHA-256          : 6a9cf32f0274d40312e8e1a073f46fc0c95d0412839cdb67de414621c2d3bf40",
+        "      Embedded Payload : a7d551867ae4c235223fe79120766074051f5a1652422721147f2e7f1f330ec8",
+        "  * C-more-6.8-EA9-MCP-InstallerV2.4-Revision-Notes--And-SHA256-Hashes.txt",
         "  * Standalone .zip    : Not generated (single-file .cmd only)",
         "",
         "New Tools, Enhancements & Zero-Touch Hardening in V2.4 (91 Tools Verified Live):",
@@ -618,7 +660,7 @@ def build_all(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Build Windows 11 single-file V2.4 installer and revision/SHA-256 history for C-more Ver 6.8 (EA9) MCP."
+        description="Build Windows 11 single-file V2.5 installer and revision/SHA-256 history for C-more Ver 6.8 (EA9) MCP."
     )
     parser.add_argument(
         "--repo-root",

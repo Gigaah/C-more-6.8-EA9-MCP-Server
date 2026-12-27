@@ -2,6 +2,22 @@
 
 All notable changes to `cmore-ea9-programmer-mcp` are documented in this file.
 
+## [2.5.0] - 2026-12-27
+
+### Fixed
+- **100% Zero-Touch Live Verification Hardening Across All `91 / 91` Tools (`EA-PGM.exe` `v6.81.0.0` & `EA-Run.exe` on Windows 11 4K `250%` HiDPI)**:
+  - **3x Faster `.NET WinForms` Dialog Readback & Full-Project Cross-Reference (`cmore_inspect_cross_reference_and_flow`, `cmore_inspect_object_properties`)**:
+    - Replaced recursive pywinauto UIA COM tree walks in `read_ea9_object_dialog` with direct Win32 `WM_GETCONTROLNAME` child-HWND scanning (`~100 ms`/tab vs `~1.4 s`/tab), direct `button_Cancel` HWND dismissal, and deterministic `TabPage` child-count readiness polling (ensuring 16-pen `Line Trend Graph` `"Pen"` tabs finish instantiating all ~400 controls before readback).
+    - Skipped pure static non-tag/non-navigation objects (`Line`, `Rectangle`, `Circle`, `Triangle`, `Frame`, `Static Bitmap`, `QR`) and `"Password"` tab switches during `cmore_inspect_cross_reference_and_flow`, cutting 40+ object multi-screen cross-reference scans from `>180 s` down to `<60 s`, and wired `export_event_manager`'s `exported_path` into `event_count_scanned`.
+    - Added automatic `Property List` focus commit + single `edit.edit_object` (`40179`) retry in `cmore_inspect_object_properties` when called immediately after `Property List` inline cell edits.
+  - **Scroll- & Pane-Occlusion-Proof Subset Multi-Selection (`cmore_arrange_screen_objects`)**:
+    - Added `select_multiple_objects_via_layer_list` targeting EA9's docked `Object Layer List` (`SysListView32` `cid=40464` with `LVM_ENSUREVISIBLE` + 250% HiDPI `ListItem` bounding-box clicks offset past the Eye/Hide and Padlock/Lock columns) so named `object_names` below the visible canvas scroll viewport or behind docked panes multi-select and align accurately in `<0.4 s`.
+  - **`Radio Button` (`cmd_id: 50012`) Word & Discrete Tag Binding (`cmore_place_objects_batch`, `cmore_modify_screen_object`)**:
+    - Added explicit `uiTagControl1..uiTagControl16` (no underscore) tag binding support for `EARadioButton.dll` across both `radioButton_TagAssign_Word` (`tag_name`) and `radioButton_TagAssign_Discrete` (`step_tags`), broadened dynamic tag container matching to `uiTagControl*`, and mapped `tags["1"]` into `primary_tag` readback.
+  - **Custom-Named `QR` Widget `Language Edit` `.XLS` Auto-Sanitization & Stdio Hygiene (`cmore_update_language_xls`, `cmore_import_language_edit`)**:
+    - Detects all `QR` widgets regardless of custom `object_name` (via `Key3='LabelText'`, `Language1='QR'` rows as well as `QR*` names), automatically replaces EA9 v6.81's 46-char factory URL (`https://www.automationdirect.com/adc/Home/Home`) in `Language2..Language9` across all 256 `Text` + `EmbeddedDataArray` rows when `len(Language1) <= 45`, propagates explicit `(Key1, Key2, 'Text')` QR translations across `EmbeddedDataArray`, auto-stages raw `.XLS` imports in `cmore_import_language_edit`, and redirects `xlrd` OLE2 warnings away from `stdout` for strict MCP stdio JSON-RPC safety.
+- **Single-File Windows 11 Self-Extracting Installer (`V2.5`)**: `dist/C-more-6.8-EA9-MCP-InstallerV2.5.cmd` and `dist/C-more-6.8-EA9-MCP-InstallerV2.5-Revision-Notes--And-SHA256-Hashes.txt`.
+
 ## [2.4.0] - 2026-12-27
 
 ### Added

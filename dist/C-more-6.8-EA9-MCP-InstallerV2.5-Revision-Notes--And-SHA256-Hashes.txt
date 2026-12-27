@@ -1,34 +1,74 @@
 ================================================================================
 C-MORE PROGRAMMING SOFTWARE VER 6.8 (EA9 SERIES) MCP SERVER (WINDOWS 11)
-INSTALLER V2.4 -- REVISION NOTES HISTORY & SHA-256 HASHES
+INSTALLER V2.5 -- REVISION NOTES HISTORY & SHA-256 HASHES
 ================================================================================
 Release Date      : 2026-12-27
-Current Version   : V2.4 (Package v2.4.0 -- 91 Tools, 4 Resources, 3 Prompts)
-Installer File    : C-more-6.8-EA9-MCP-InstallerV2.4.cmd
+Current Version   : V2.5 (Package v2.5.0 -- 91 Tools, 4 Resources, 3 Prompts)
+Installer File    : C-more-6.8-EA9-MCP-InstallerV2.5.cmd
 Privilege Model   : Standard User (Medium Integrity / Zero UAC Elevation Required)
 Target Platform   : Windows 11 (64-bit) + AutomationDirect C-more Ver 6.8 (EA9)
 Coexistence       : Installs to %LOCALAPPDATA%\C-more-EA9-Programmer-MCP as
                     'cmore-ea9-programmer' (HTTP port 8767) alongside EA7 & BRX
 ================================================================================
 
-CURRENT RELEASE (V2.4) SHA-256 CHECKSUMS
+CURRENT RELEASE (V2.5) SHA-256 CHECKSUMS
 ----------------------------------------
-6a9cf32f0274d40312e8e1a073f46fc0c95d0412839cdb67de414621c2d3bf40  C-more-6.8-EA9-MCP-InstallerV2.4.cmd
-  File Size                  : 341,708 bytes
-  Embedded Payload SHA-256   : a7d551867ae4c235223fe79120766074051f5a1652422721147f2e7f1f330ec8
-  Embedded Payload Size      : 248,051 bytes (27 bundled files)
+e330370e63711f99e8bce52b4411363698449ea0ab43b0cf0a40ea0c7009c09a  C-more-6.8-EA9-MCP-InstallerV2.5.cmd
+  File Size                  : 355,068 bytes
+  Embedded Payload SHA-256   : 622d135497bef8e8eb6225dd7b60d1afbfa3485c77c066725e1c4fb75e080bb9
+  Embedded Payload Size      : 257,814 bytes (27 bundled files)
 
 Windows PowerShell Verification Command:
-  Get-FileHash .\C-more-6.8-EA9-MCP-InstallerV2.4.cmd -Algorithm SHA256
+  Get-FileHash .\C-more-6.8-EA9-MCP-InstallerV2.5.cmd -Algorithm SHA256
 
 Packaging Note (V1.0+):
   No separate .zip archive is generated because the single-file self-extracting
-  installer (C-more-6.8-EA9-MCP-InstallerV2.4.cmd) already embeds and SHA-256
+  installer (C-more-6.8-EA9-MCP-InstallerV2.5.cmd) already embeds and SHA-256
   verifies the complete archive automatically before launching SmartInstaller.ps1.
 
 ================================================================================
-COMPLETE REVISION HISTORY (V1.0 -> V2.4)
+COMPLETE REVISION HISTORY (V1.0 -> V2.5)
 ================================================================================
+
+--------------------------------------------------------------------------------
+VERSION 2.5 (2026-12-27) -- 100% Zero-Touch 91/91 Live Verification Hardening
+--------------------------------------------------------------------------------
+File Names & SHA-256 Hashes:
+  * C-more-6.8-EA9-MCP-InstallerV2.5.cmd (355,068 bytes)
+      SHA-256          : e330370e63711f99e8bce52b4411363698449ea0ab43b0cf0a40ea0c7009c09a
+      Embedded Payload : 622d135497bef8e8eb6225dd7b60d1afbfa3485c77c066725e1c4fb75e080bb9
+  * C-more-6.8-EA9-MCP-InstallerV2.5-Revision-Notes--And-SHA256-Hashes.txt
+  * Standalone .zip    : Not generated (single-file .cmd only)
+
+Zero-Touch Fixes & Performance Hardening in V2.5 (91/91 Tools Verified Live):
+  1. 3x Faster WinForms Dialog Readback & Full-Project Cross-Reference:
+     - Replaced recursive pywinauto UIA COM tree walks in read_ea9_object_dialog
+       with direct Win32 WM_GETCONTROLNAME child-HWND scanning (~100 ms/tab vs
+       ~1.4 s/tab), direct button_Cancel HWND dismissal, and deterministic
+       TabPage readiness polling (ensuring 16-pen Line Trend Graph 'Pen' tabs
+       finish creating ~400 controls before readback).
+     - Skipped pure static non-tag/non-navigation shapes and 'Password' tab
+       switches during cmore_inspect_cross_reference_and_flow (cutting 40+
+       object multi-screen scans from >180 s down to <60 s) and wired
+       export_event_manager's exported_path into event_count_scanned.
+     - Added automatic Property List focus commit + single 40179 retry in
+       cmore_inspect_object_properties right after inline cell edits.
+  2. Scroll- & Occlusion-Proof Subset Multi-Select (cmore_arrange_screen_objects):
+     - Multi-selects named object_names directly inside EA9's docked Object
+       Layer List (SysListView32 cid=40464 with LVM_ENSUREVISIBLE + 250% HiDPI
+       ListItem row clicks offset past Eye/Hide and Lock icon columns) so
+       widgets below the visible canvas viewport align accurately in <0.4 s.
+  3. Radio Button (50012) Word & Discrete Tag Binding:
+     - Wired uiTagControl1..uiTagControl16 (no underscore) in EARadioButton.dll
+       across both radioButton_TagAssign_Word (tag_name) and
+       radioButton_TagAssign_Discrete (step_tags), broadened dynamic tag
+       container matching to uiTagControl*, and added primary_tag readback.
+  4. Custom-Named QR Widget Language Edit .XLS Auto-Sanitization & Stdio Safety:
+     - Detects all QR widgets regardless of custom object_name (Key3='LabelText'
+       & Language1='QR'), replaces EA9 v6.81's 46-char factory URL in
+       Language2..Language9 across all 256 Text + EmbeddedDataArray rows, auto-
+       stages raw .XLS imports in cmore_import_language_edit, and silences xlrd
+       OLE2 stdout warnings for strict MCP stdio JSON-RPC safety.
 
 --------------------------------------------------------------------------------
 VERSION 2.4 (2026-12-27) -- 6 New Zero-Touch Tools (91 Total) & L5K/L5X Bridge

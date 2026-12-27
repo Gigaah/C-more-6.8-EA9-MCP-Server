@@ -1186,6 +1186,21 @@ def update_language_xls(
     for c in range(3, min(13, len(headers))):
         ws.write(1, c, _STARS_256)
 
+    # Pre-detect all QR objects (including custom-named QR widgets like 'QR_ASSET' where Key3='LabelText', Language1='QR')
+    _EA9_QR_DEFAULT_URL = "https://www.automationdirect.com/adc/Home/Home"
+    qr_objects: set[tuple[str, str]] = set()
+    for r_scan in range(2, sheet.nrows):
+        s_k1 = str(sheet.cell_value(r_scan, 0)) if sheet.ncols > 0 else ""
+        s_k2 = str(sheet.cell_value(r_scan, 1)) if sheet.ncols > 1 else ""
+        s_k3 = str(sheet.cell_value(r_scan, 2)) if sheet.ncols > 2 else ""
+        s_l1 = str(sheet.cell_value(r_scan, 3)) if sheet.ncols > 3 else ""
+        if (s_k3 == "LabelText" and s_l1.strip().upper() == "QR") or re.match(r"^QR(\d+|_.*)?$", s_k2, re.IGNORECASE):
+            qr_objects.add((s_k1, s_k2))
+        elif s_k3 in ("Text", "EmbeddedDataArray") and any(
+            str(sheet.cell_value(r_scan, c_i)) == _EA9_QR_DEFAULT_URL for c_i in range(4, min(12, sheet.ncols))
+        ):
+            qr_objects.add((s_k1, s_k2))
+
     updated_rows = 0
     inplace_updates: list[dict[str, Any]] = []
     for r in range(2, sheet.nrows):
@@ -1196,17 +1211,22 @@ def update_language_xls(
         l1 = vals[3] if len(vals) > 3 else ""
         k4 = vals[12] if len(vals) > 12 else ""
 
-        match = by_key4.get(k4) or by_tuple.get((k1, k2, k3)) or by_lang1.get(l1)
+        match = by_key4.get(k4) or by_tuple.get((k1, k2, k3))
+        if match is None and (k1, k2) in qr_objects and k3 == "EmbeddedDataArray":
+            # Propagate explicit (Key1, Key2, 'Text') translations across all 255 QR EmbeddedDataArray rows
+            match = by_tuple.get((k1, k2, "Text"))
+        if match is None:
+            match = by_lang1.get(l1)
         changed = False
         col_changes: dict[str, str] = {}
 
         # Workaround for genuine EA-PGM.exe v6.81.0.0 bug: EA9 pre-populates Language2..Language9 on QR objects
-        # with its 46-char default 'https://www.automationdirect.com/adc/Home/Home', which exceeds EA9's own QR
-        # Version character limit during Language Edit .XLS import ('The maximum number Language2 characters was exceeded').
-        if re.match(r"^QR\d+$", k2, re.IGNORECASE) and k3 in ("Text", "EmbeddedDataArray") and len(l1) <= 42:
+        # (both default 'QR1' and custom-named QR widgets like 'QR_ASSET') with its 46-char factory URL
+        # 'https://www.automationdirect.com/adc/Home/Home', which exceeds QR Version 5 capacity during Language Edit import.
+        if (k1, k2) in qr_objects and k3 in ("Text", "EmbeddedDataArray") and len(l1) <= 45:
             for lang_idx in range(2, 10):
                 col_idx = 2 + lang_idx
-                if col_idx < len(vals) and vals[col_idx] == "https://www.automationdirect.com/adc/Home/Home" and l1 != vals[col_idx]:
+                if col_idx < len(vals) and vals[col_idx] == _EA9_QR_DEFAULT_URL and l1 != _EA9_QR_DEFAULT_URL:
                     vals[col_idx] = l1
                     col_changes[f"Language{lang_idx}"] = l1
 

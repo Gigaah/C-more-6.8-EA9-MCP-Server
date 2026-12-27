@@ -2208,16 +2208,55 @@ class WindowsUIABackend(UIABackend):
             ):
                 if pid_t and _first(pid_aid) is not None and _set_tag_in_container(pid_aid, str(pid_t)):
                     applied.append(f"{pid_aid}:{pid_t}")
+        elif "radio button" in otype.lower():
+            rb_step_tags = spec.get("step_tags")
+            b_cnt_rb = spec.get("button_count") if spec.get("button_count") is not None else (
+                spec.get("number_of_buttons")
+                if spec.get("number_of_buttons") is not None
+                else (len(rb_step_tags) if isinstance(rb_step_tags, list) and len(rb_step_tags) >= 2 else None)
+            )
+            if isinstance(rb_step_tags, list) and rb_step_tags and not tag_name:
+                if _first("radioButton_TagAssign_Discrete") is not None:
+                    _click_elem(_first("radioButton_TagAssign_Discrete"))
+                    time.sleep(0.05)
+                    by_aid.clear()
+                    _index_tree(root)
+                if b_cnt_rb is not None and _type_spinner("numericUpDown_NumberOfButtons", int(b_cnt_rb)):
+                    applied.append(f"button_count:{int(b_cnt_rb)}")
+                    time.sleep(0.05)
+                    by_aid.clear()
+                    _index_tree(root)
+                for idx_rbt, rbt in enumerate(rb_step_tags[:16], start=1):
+                    if rbt and _set_tag_in_container(f"uiTagControl{idx_rbt}", str(rbt)):
+                        applied.append(f"radio_tag[{idx_rbt}]:{rbt}")
+            elif tag_name:
+                if _first("radioButton_TagAssign_Word") is not None:
+                    _click_elem(_first("radioButton_TagAssign_Word"))
+                    time.sleep(0.06)
+                    by_aid.clear()
+                    _index_tree(root)
+                if b_cnt_rb is not None and _type_spinner("numericUpDown_NumberOfButtons", int(b_cnt_rb)):
+                    applied.append(f"button_count:{int(b_cnt_rb)}")
+                    time.sleep(0.05)
+                    by_aid.clear()
+                    _index_tree(root)
+                bound_rb = False
+                for rb_cont in ("uiTagControl1", "uiTagControl_Tag", "uiTagControl_WordTag"):
+                    if _first(rb_cont) is not None and _set_tag_in_container(rb_cont, str(tag_name)):
+                        applied.append(f"tag_name:{tag_name}")
+                        bound_rb = True
+                        break
+                if not bound_rb:
+                    for dyn_aid in sorted(by_aid):
+                        if dyn_aid.startswith("uiTagControl") and _set_tag_in_container(dyn_aid, str(tag_name)):
+                            applied.append(f"tag_name({dyn_aid}):{tag_name}")
+                            break
         elif tag_name or string_tag or trigger_tag:
             eff_primary = str(tag_name or string_tag or trigger_tag)
-            if "radio button" in otype.lower() and _first("radioButton_TagAssign_Word") is not None:
-                _click_elem(_first("radioButton_TagAssign_Word"))
-                time.sleep(0.05)
-                by_aid.clear()
-                _index_tree(root)
             expect_str = "text entry" in otype.lower() or (string_tag is not None and not tag_name)
             known_tag_containers = (
                 "uiTagControl_Tag",
+                "uiTagControl1",
                 "uiTagControl_Entry",
                 "uiTagControl_Display",
                 "uiTagControl_StringTag",
@@ -2239,7 +2278,7 @@ class WindowsUIABackend(UIABackend):
                         break
             if not bound_primary:
                 for dyn_aid in sorted(by_aid):
-                    if dyn_aid.startswith("uiTagControl_") and _set_tag_in_container(
+                    if dyn_aid.startswith("uiTagControl") and _set_tag_in_container(
                         dyn_aid, eff_primary, expect_string=expect_str
                     ):
                         applied.append(f"tag_name({dyn_aid}):{eff_primary}")
@@ -2932,11 +2971,12 @@ class WindowsUIABackend(UIABackend):
 
         if "radio button" in otype.lower():
             b_cnt = spec.get("button_count") if spec.get("button_count") is not None else spec.get("number_of_buttons")
-            if b_cnt is not None and _type_spinner("numericUpDown_NumberOfButtons", int(b_cnt)):
-                applied.append(f"button_count:{int(b_cnt)}")
-                time.sleep(0.05)
-                by_aid.clear()
-                _index_tree(root)
+            if b_cnt is not None and not any(a.startswith("button_count:") for a in applied):
+                if _type_spinner("numericUpDown_NumberOfButtons", int(b_cnt)):
+                    applied.append(f"button_count:{int(b_cnt)}")
+                    time.sleep(0.05)
+                    by_aid.clear()
+                    _index_tree(root)
             btn_lbls = spec.get("button_labels")
             if isinstance(btn_lbls, list) and btn_lbls:
                 for idx_rb, bl in enumerate(btn_lbls[:16], start=1):
@@ -3288,14 +3328,20 @@ class WindowsUIABackend(UIABackend):
         gc.collect()
         return {"ok": True, "applied": applied}
 
-    def read_ea9_object_dialog(self, dialog_handle: int, *, include_tabs: bool = True) -> dict[str, Any]:
+    def read_ea9_object_dialog(
+        self,
+        dialog_handle: int,
+        *,
+        include_tabs: bool = True,
+        tab_filter: set[str] | None = None,
+    ) -> dict[str, Any]:
         """Read configured tags, target screens, action modes, captions, spinners, and tabs from an open EA9 WinForms object dialog."""
         if not self._user32:
             return {"ok": False, "error": "Win32 unavailable"}
 
         dh = int(dialog_handle)
         dlg_info = self._window_info_from_hwnd(dh)
-        root: Any = self._window_from_handle(dh)
+        root: Any = None
 
         tags: dict[str, str] = {}
         texts: dict[str, str] = {}
@@ -3307,6 +3353,300 @@ class WindowsUIABackend(UIABackend):
         trend_pens: list[dict[str, str]] = []
         password_groups: list[int] = []
         tab_names: list[str] = []
+        cancel_hwnd = 0
+
+        def _read_combo_hwnd(h: int) -> str:
+            if not h:
+                return ""
+            cur = self._send_msg_timeout(h, self.CB_GETCURSEL, 0, 0)
+            if cur >= 0:
+                tl = self._send_msg_timeout(h, self.CB_GETLBTEXTLEN, cur, 0)
+                if tl >= 0:
+                    bf = ctypes.create_unicode_buffer(max(1, tl) + 2)
+                    self._send_msg_timeout(h, self.CB_GETLBTEXT, cur, ctypes.addressof(bf))
+                    if bf.value.strip():
+                        return bf.value.strip()
+            txt_h = self._get_hwnd_text(h).strip()
+            if txt_h:
+                return txt_h
+            for ch_h, ch_cls, _cid in self._enum_child_hwnds(h):
+                if "edit" in ch_cls.lower():
+                    et = self._get_hwnd_text(ch_h).strip()
+                    if et:
+                        return et
+            return ""
+
+        def _read_listbox_screens_hwnd(h: int) -> None:
+            LB_GETCOUNT = 0x018B
+            LB_GETTEXT = 0x0189
+            LB_GETTEXTLEN = 0x018A
+            cnt_lb = self._send_msg_timeout(h, LB_GETCOUNT, 0, 0)
+            for idx_lb in range(max(0, cnt_lb)):
+                tlen_lb = self._send_msg_timeout(h, LB_GETTEXTLEN, idx_lb, 0)
+                if tlen_lb >= 0:
+                    bf_lb = ctypes.create_unicode_buffer(max(1, tlen_lb) + 2)
+                    self._send_msg_timeout(h, LB_GETTEXT, idx_lb, ctypes.addressof(bf_lb))
+                    raw_lc = bf_lb.value.strip()
+                    tok_l = raw_lc.split("-", 1)[0].strip().lstrip("#")
+                    if tok_l.isdigit() and int(tok_l) not in selectable_screens:
+                        selectable_screens.append(int(tok_l))
+
+        # Fast path (~100 ms/tab vs ~1,400 ms/tab via UIA COM): query .NET WinForms WM_GETCONTROLNAME directly!
+        used_fast_winforms = False
+        tab_ctrl_hwnd = 0
+        if self._kernel32 and "windowsforms10" in (dlg_info.class_name or "").lower():
+            wm_getctrlname = int(self._user32.RegisterWindowMessageW("WM_GETCONTROLNAME") or 0)
+            pid_dw = ctypes.c_uint32(0)
+            self._user32.GetWindowThreadProcessId(dh, ctypes.byref(pid_dw))
+            if wm_getctrlname and pid_dw.value:
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_uint32]
+                k32.OpenProcess.restype = ctypes.c_void_p
+                k32.VirtualAllocEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32]
+                k32.VirtualAllocEx.restype = ctypes.c_void_p
+                k32.VirtualFreeEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32]
+                k32.ReadProcessMemory.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+                k32.WriteProcessMemory.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+
+                hp = k32.OpenProcess(0x0008 | 0x0010 | 0x0020, False, int(pid_dw.value))
+                if hp:
+                    mem = k32.VirtualAllocEx(hp, None, 2048, 0x3000, 0x04)
+                    if mem:
+                        try:
+                            name_cache: dict[int, str] = {}
+                            parent_cache: dict[int, int] = {}
+
+                            def _ctrl_name(h: int) -> str:
+                                if h in name_cache:
+                                    return name_cache[h]
+                                nlen = self._send_msg_timeout(h, wm_getctrlname, 512, int(mem))
+                                val_nm = ""
+                                if nlen > 0:
+                                    buf_nm = ctypes.create_unicode_buffer(512)
+                                    nread = ctypes.c_size_t(0)
+                                    k32.ReadProcessMemory(hp, ctypes.c_void_p(int(mem)), buf_nm, 1024, ctypes.byref(nread))
+                                    val_nm = buf_nm.value.strip()
+                                name_cache[h] = val_nm
+                                return val_nm
+
+                            def _scan_visible_winforms() -> int:
+                                nonlocal cancel_hwnd, tab_ctrl_hwnd
+                                all_children = self._enum_child_hwnds(dh)
+                                for ch_h, _cls, _cid in all_children:
+                                    parent_cache[ch_h] = int(self._user32.GetParent(ch_h) or 0)
+
+                                def _has_ancestor(h: int, target_aid: str) -> bool:
+                                    cur_p = parent_cache.get(h, 0)
+                                    hops = 0
+                                    while cur_p and cur_p != dh and hops < 12:
+                                        if _ctrl_name(cur_p) == target_aid:
+                                            return True
+                                        cur_p = parent_cache.get(cur_p, int(self._user32.GetParent(cur_p) or 0))
+                                        hops += 1
+                                    return False
+
+                                def _nearest_prefix_ancestor(h: int, prefixes: tuple[str, ...]) -> str:
+                                    cur_p = parent_cache.get(h, 0)
+                                    hops = 0
+                                    while cur_p and cur_p != dh and hops < 8:
+                                        p_nm = _ctrl_name(cur_p)
+                                        if p_nm.startswith(prefixes):
+                                            return p_nm
+                                        cur_p = parent_cache.get(cur_p, int(self._user32.GetParent(cur_p) or 0))
+                                        hops += 1
+                                    return ""
+
+                                named_vis: list[tuple[int, str, str]] = []
+                                for ch_h, ch_cls, _cid in all_children:
+                                    nm = _ctrl_name(ch_h)
+                                    if not nm:
+                                        continue
+                                    if nm == "button_Cancel":
+                                        cancel_hwnd = ch_h
+                                    elif nm == "tabControl_PPG":
+                                        tab_ctrl_hwnd = ch_h
+                                    if not self._user32.IsWindowVisible(ch_h):
+                                        continue
+                                    if nm == "checkBox_General_Label":
+                                        checkboxes["header_label_enabled"] = self._read_checkbox_state_hwnd(ch_h)
+                                    named_vis.append((ch_h, ch_cls, nm))
+
+                                for ch_h, ch_cls, aid in named_vis:
+                                    if (
+                                        aid != "checkBox_General_Label"
+                                        and not checkboxes.get("header_label_enabled", False)
+                                        and _has_ancestor(ch_h, "groupBox_General_Label")
+                                    ):
+                                        continue
+
+                                    if aid == "comboBox_TagSelect":
+                                        cont_aid = _nearest_prefix_ancestor(ch_h, ("uiTagControl", "uiVisibilityControl"))
+                                        if cont_aid:
+                                            role = re.sub(r"^(uiTagControl_?|uiVisibilityControl_?)", "", cont_aid) or cont_aid
+                                            tval = _read_combo_hwnd(ch_h)
+                                            if tval:
+                                                tags[role] = tval
+                                        continue
+
+                                    if aid in ("textBox_Main", "richTextBox_Main"):
+                                        cont_aid = _nearest_prefix_ancestor(ch_h, ("uiLanguageTextBox", "uiEmbeddedTextBox"))
+                                        if cont_aid:
+                                            tkey = re.sub(r"^(uiLanguageTextBox_?|uiEmbeddedTextBox_?)", "", cont_aid) or cont_aid
+                                            tv = self._get_hwnd_text(ch_h).strip()
+                                            if tv:
+                                                texts[tkey] = tv
+                                        continue
+
+                                    if aid == "textBox_Numeric":
+                                        cont_aid = _nearest_prefix_ancestor(ch_h, ("uiNumericTextBox_",))
+                                        if cont_aid and "Simulate" not in cont_aid:
+                                            nkey = cont_aid.replace("uiNumericTextBox_", "")
+                                            nv = self._get_hwnd_text(ch_h).strip()
+                                            if nv != "":
+                                                numerics[nkey] = nv
+                                        continue
+
+                                    if aid.startswith("numericUpDown_") and aid not in ("numericUpDown_ButtonNum",):
+                                        nkey = aid.replace("numericUpDown_", "")
+                                        for sub_h, sub_cls, _scid in self._enum_child_hwnds(ch_h):
+                                            if "edit" in sub_cls.lower():
+                                                nv = self._get_hwnd_text(sub_h).strip()
+                                                if nv != "":
+                                                    numerics[nkey] = nv
+                                                break
+                                        continue
+
+                                    if aid in (
+                                        "textBox_Name",
+                                        "textBox_Description",
+                                        "textBox_Prefix",
+                                        "textBox_Suffix",
+                                        "textBox_TextNumber",
+                                        "textBox_LogFileName",
+                                    ):
+                                        tv = self._get_hwnd_text(ch_h).strip()
+                                        if tv:
+                                            texts[aid.replace("textBox_", "")] = tv
+                                        continue
+
+                                    if aid.startswith("radioButton_"):
+                                        if aid.startswith(("radioButton_ObjectStyle", "radioButton_Label_", "radioButton_SwitchNo_")):
+                                            continue
+                                        rb_checked = self._send_msg_timeout(ch_h, self.BM_GETCHECK, 0, 0) == 1
+                                        if not rb_checked:
+                                            try:
+                                                rb_el = self._window_from_handle(ch_h)
+                                                rb_checked = bool(rb_el.is_selected())
+                                            except Exception:
+                                                rb_checked = False
+                                        if rb_checked and not any(r["aid"] == aid for r in selected_radios):
+                                            selected_radios.append({"aid": aid, "label": self._get_hwnd_text(ch_h).strip()})
+                                        continue
+
+                                    if aid.startswith("checkBox_") and not aid.startswith(
+                                        ("checkBox_Simulate", "checkBox_Alignment", "checkBox_ONOFF")
+                                    ):
+                                        m_pw = re.match(r"^checkBox_PasswordGroup_(\d+)$", aid)
+                                        is_chk = self._read_checkbox_state_hwnd(ch_h)
+                                        if m_pw:
+                                            if is_chk and int(m_pw.group(1)) not in password_groups:
+                                                password_groups.append(int(m_pw.group(1)))
+                                        else:
+                                            checkboxes[aid.replace("checkBox_", "")] = is_chk
+                                        continue
+
+                                    if (
+                                        aid.startswith("comboBox_")
+                                        and "combobox" in ch_cls.lower()
+                                        and aid not in ("comboBox_TagSelect", "comboBox_Language", "comboBox_Simulate", "comboBox_FontSize")
+                                    ):
+                                        cv = _read_combo_hwnd(ch_h)
+                                        if cv:
+                                            combos[aid.replace("comboBox_", "")] = cv
+                                        continue
+
+                                    if aid == "listBox_Current":
+                                        before_sc = len(selectable_screens)
+                                        _read_listbox_screens_hwnd(ch_h)
+                                        if len(selectable_screens) == before_sc:
+                                            try:
+                                                lb_el = self._window_from_handle(ch_h)
+                                                for li_c in lb_el.children():
+                                                    raw_lc = str(li_c.window_text() or "").strip()
+                                                    tok_l = raw_lc.split("-", 1)[0].strip().lstrip("#")
+                                                    if tok_l.isdigit() and int(tok_l) not in selectable_screens:
+                                                        selectable_screens.append(int(tok_l))
+                                            except Exception:
+                                                pass
+                                        continue
+
+                                return len(named_vis)
+
+                            n_found = _scan_visible_winforms()
+                            if n_found > 0:
+                                used_fast_winforms = True
+                                tab_click_targets: dict[str, tuple[int, int]] = {}
+                                if tab_ctrl_hwnd:
+                                    try:
+                                        tc_el = self._window_from_handle(tab_ctrl_hwnd)
+                                        for ti_el in tc_el.children():
+                                            if str(ti_el.element_info.control_type or "") == "TabItem":
+                                                tn = str(ti_el.window_text() or "").strip()
+                                                if tn and tn not in tab_names:
+                                                    tab_names.append(tn)
+                                                if tn:
+                                                    tr_rc = ti_el.rectangle()
+                                                    tab_click_targets[tn.lower()] = (
+                                                        (int(tr_rc.left) + int(tr_rc.right)) // 2,
+                                                        (int(tr_rc.top) + int(tr_rc.bottom)) // 2,
+                                                    )
+                                    except Exception:
+                                        pass
+
+                                if include_tabs and tab_click_targets:
+                                    self.bring_to_foreground(dh)
+                                    allowed_lower = {t.lower() for t in tab_filter} if tab_filter is not None else None
+                                    for extra_tab in ("Pen", "Screen", "Move", "Rotation", "Option", "Password"):
+                                        et_low = extra_tab.lower()
+                                        if allowed_lower is not None and et_low not in allowed_lower:
+                                            continue
+                                        if et_low in tab_click_targets:
+                                            before_cnt = len(self._enum_child_hwnds(dh))
+                                            tx, ty = tab_click_targets[et_low]
+                                            self.click_screen(tx, ty)
+                                            # Wait deterministically for WinForms TabPage creation & visibility (especially 16-pen Line Trend Graph)
+                                            tab_dl = time.time() + (1.2 if extra_tab == "Pen" else 0.5)
+                                            time.sleep(0.08)
+                                            while time.time() < tab_dl:
+                                                tp_ready = False
+                                                for tp_h, _tp_cls, _tp_cid in self._enum_child_hwnds(tab_ctrl_hwnd):
+                                                    if self._user32.GetParent(tp_h) == tab_ctrl_hwnd and self._user32.IsWindowVisible(tp_h):
+                                                        tp_txt = self._get_hwnd_text(tp_h).strip().lower()
+                                                        if tp_txt == et_low and len(self._enum_child_hwnds(tp_h)) >= (30 if extra_tab == "Pen" else 1):
+                                                            tp_ready = True
+                                                            break
+                                                if tp_ready:
+                                                    break
+                                                if extra_tab == "Pen" and len(self._enum_child_hwnds(dh)) > before_cnt + 40:
+                                                    time.sleep(0.08)
+                                                    break
+                                                time.sleep(0.06)
+                                            _scan_visible_winforms()
+                                            if extra_tab == "Pen":
+                                                for p_idx in range(1, 17):
+                                                    sfx = f"{p_idx:02d}"
+                                                    ptag = tags.get(f"Pen_{sfx}")
+                                                    if ptag:
+                                                        trend_pens.append(
+                                                            {
+                                                                "pen": str(p_idx),
+                                                                "tag_name": ptag,
+                                                                "legend": texts.get(f"Pen_{sfx}", ""),
+                                                            }
+                                                        )
+                        finally:
+                            k32.VirtualFreeEx(hp, ctypes.c_void_p(int(mem)), 0, 0x8000)
+                    k32.CloseHandle(hp)
 
         def _read_combo_val(cb_el: Any) -> str:
             h = int(cb_el.handle or 0)
@@ -3485,24 +3825,29 @@ class WindowsUIABackend(UIABackend):
             return False
 
         try:
-            _scan_current_tab(root)
-            if include_tabs:
-                for extra_tab in ("Pen", "Screen", "Move", "Rotation", "Option", "Password"):
-                    if any(t.lower() == extra_tab.lower() for t in tab_names):
-                        if _click_tab(extra_tab):
-                            _scan_current_tab(root)
-                            if extra_tab == "Pen":
-                                for p_idx in range(1, 17):
-                                    sfx = f"{p_idx:02d}"
-                                    ptag = tags.get(f"Pen_{sfx}")
-                                    if ptag:
-                                        trend_pens.append(
-                                            {
-                                                "pen": str(p_idx),
-                                                "tag_name": ptag,
-                                                "legend": texts.get(f"Pen_{sfx}", ""),
-                                            }
-                                        )
+            if not used_fast_winforms:
+                root = self._window_from_handle(dh)
+                _scan_current_tab(root)
+                if include_tabs:
+                    allowed_lower_uia = {t.lower() for t in tab_filter} if tab_filter is not None else None
+                    for extra_tab in ("Pen", "Screen", "Move", "Rotation", "Option", "Password"):
+                        if allowed_lower_uia is not None and extra_tab.lower() not in allowed_lower_uia:
+                            continue
+                        if any(t.lower() == extra_tab.lower() for t in tab_names):
+                            if _click_tab(extra_tab):
+                                _scan_current_tab(root)
+                                if extra_tab == "Pen":
+                                    for p_idx in range(1, 17):
+                                        sfx = f"{p_idx:02d}"
+                                        ptag = tags.get(f"Pen_{sfx}")
+                                        if ptag:
+                                            trend_pens.append(
+                                                {
+                                                    "pen": str(p_idx),
+                                                    "tag_name": ptag,
+                                                    "legend": texts.get(f"Pen_{sfx}", ""),
+                                                }
+                                            )
 
             # Derive high-level summary properties
             radio_aids = {r["aid"] for r in selected_radios}
@@ -3540,12 +3885,16 @@ class WindowsUIABackend(UIABackend):
 
             primary_tag = (
                 tags.get("Tag")
+                or tags.get("1")
                 or tags.get("Entry")
+                or tags.get("Display")
                 or tags.get("StringTag")
                 or tags.get("TagName")
                 or tags.get("PushButtonTag")
                 or tags.get("ButtonTag")
                 or tags.get("SwitchTag")
+                or tags.get("SW1")
+                or tags.get("Button2")
                 or tags.get("Read")
                 or tags.get("PV")
                 or tags.get("OpenTagName")
@@ -3572,6 +3921,7 @@ class WindowsUIABackend(UIABackend):
                 "selected_radios": selected_radios,
                 "password_groups": sorted(password_groups),
                 "tabs": tab_names,
+                "_cancel_hwnd": cancel_hwnd,
             }
         finally:
             root = None
@@ -4282,7 +4632,14 @@ class WindowsUIABackend(UIABackend):
         finally:
             k32.CloseHandle(hp)
 
-    def get_win32_listview_item_screen_center(self, lv_handle: int, pid: int, row_index: int) -> tuple[int, int] | None:
+    def get_win32_listview_item_screen_center(
+        self,
+        lv_handle: int,
+        pid: int,
+        row_index: int,
+        *,
+        x_offset: int | None = None,
+    ) -> tuple[int, int] | None:
         """Return physical screen (x, y) inside row_index of a 32-bit SysListView32 via VirtualAllocEx + LVM_GETITEMRECT (<2 ms)."""
         if not self._user32 or not lv_handle or row_index < 0:
             return None
@@ -4320,13 +4677,98 @@ class WindowsUIABackend(UIABackend):
                 rc_out = ctypes.create_string_buffer(16)
                 k32.ReadProcessMemory(hp, ctypes.c_void_p(int(mem)), rc_out, 16, ctypes.byref(written))
                 left, top, right, bottom = struct.unpack("<iiii", rc_out.raw)
-                pt = _PT(left + min(48, max(12, (right - left) // 6)), (top + bottom) // 2)
+                dx = (
+                    min(max(12, right - left - 16), int(x_offset))
+                    if x_offset is not None
+                    else min(48, max(12, (right - left) // 6))
+                )
+                pt = _PT(left + dx, (top + bottom) // 2)
                 self._user32.ClientToScreen(int(lv_handle), ctypes.byref(pt))
                 return (int(pt.x), int(pt.y))
             finally:
                 k32.VirtualFreeEx(hp, ctypes.c_void_p(int(mem)), 0, 0x8000)
         finally:
             k32.CloseHandle(hp)
+
+    def select_multiple_objects_via_layer_list(
+        self,
+        main_handle: int,
+        pid: int,
+        object_names: list[str],
+    ) -> dict[str, Any]:
+        """Multi-select named objects on the active screen via EA9's Object Layer List (cid=40464), immune to canvas scrolling or pane occlusion."""
+        if not self._user32 or not main_handle:
+            return {"ok": False, "error": "Win32 unavailable"}
+        items = self.list_property_list_objects(main_handle, pid)
+        non_screen = [it for it in items if not it["is_screen"]]
+        row_targets: list[tuple[str, int]] = []
+        for req_nm in object_names:
+            needle = req_nm.strip().lower()
+            match = next((it for it in non_screen if it["name"].lower() == needle), None) or next(
+                (it for it in non_screen if needle in it["raw"].lower()), None
+            )
+            if match is None:
+                return {
+                    "ok": False,
+                    "error": f"Object {req_nm!r} not found on active screen.",
+                    "available_objects": [it["name"] for it in non_screen],
+                }
+            row_targets.append((match["name"], max(0, int(match["combo_index"]) - 1)))
+
+        def _locate_layer_listview() -> int:
+            best_lv = 0
+            for ch_h, ch_cls, ch_cid in self._enum_child_hwnds(main_handle):
+                if ch_cid == 40464 and ch_cls == "SysListView32" and self._user32.IsWindowVisible(ch_h):
+                    cnt = self._send_msg_timeout(ch_h, self.LVM_GETITEMCOUNT, 0, 0)
+                    if cnt >= len(non_screen) > 0:
+                        return ch_h
+                    if cnt > 0 and not best_lv:
+                        best_lv = ch_h
+            return best_lv
+
+        oll_lv = _locate_layer_listview()
+        if not oll_lv:
+            self.post_menu_command(main_handle, 40497)  # View -> Window -> Object Layer List
+            deadline = time.time() + 1.2
+            while time.time() < deadline:
+                time.sleep(0.06)
+                oll_lv = _locate_layer_listview()
+                if oll_lv:
+                    break
+        if not oll_lv:
+            return {"ok": False, "fallback_canvas": True, "error": "Object Layer List SysListView32 (40464) not visible."}
+
+        scale = self.get_window_dpi_scale(main_handle)
+        # Offset past Eye (0..30 logical px) and Lock (30..60 logical px) icon columns into Object Type / Object Name!
+        safe_x_off = int(round(160 * scale))
+        self.bring_to_foreground(main_handle)
+        selected: list[str] = []
+        max_items_q = max(60, len(non_screen) + 12)
+        for idx_s, (resolved_name, r_idx) in enumerate(row_targets):
+            self._send_msg_timeout(oll_lv, self.LVM_ENSUREVISIBLE, int(r_idx), 0)
+            time.sleep(0.04)
+            lv_items = [
+                it
+                for it in self.inspect_controls(oll_lv, max_depth=1, max_controls=max_items_q)
+                if it.get("control_type") == "ListItem"
+            ]
+            if r_idx >= len(lv_items):
+                return {"ok": False, "fallback_canvas": True, "error": f"Object Layer List row {r_idx} out of range ({len(lv_items)})"}
+            r_rc = lv_items[r_idx]["rect"]
+            click_x = min(int(r_rc["right"]) - 16, int(r_rc["left"]) + safe_x_off)
+            click_y = (int(r_rc["top"]) + int(r_rc["bottom"])) // 2
+            if idx_s == 0:
+                self.click_screen(click_x, click_y)
+            else:
+                self._user32.keybd_event(0x11, 0, 0, 0)  # VK_CONTROL down
+                try:
+                    time.sleep(0.03)
+                    self.click_screen(click_x, click_y)
+                finally:
+                    self._user32.keybd_event(0x11, 0, 0x0002, 0)  # VK_CONTROL up
+            selected.append(resolved_name)
+            time.sleep(0.06)
+        return {"ok": True, "method": "object_layer_list_40464", "selected": selected}
 
     def list_navigation_screens_detailed(self, main_handle: int, pid: int) -> list[dict[str, Any]]:
         """Read detailed screen table (number, name, background_screen, is_startup, memory_size, modified) from SysListView32 cid=106 (<2 ms)."""
@@ -4981,7 +5423,7 @@ class MockUIABackend(UIABackend):
                 title="Export Tag Name Database",
                 class_name="WindowsForms10.Window.8.app.0.33c0d9d",
             )
-        elif command_id == 40366:  # Import Tag DB -> opens #32770 Open dialog first in EA9!
+        elif command_id in (40366, 40298, 40367, 40369, 40442):  # Import Tag/Msg/Addr/Lang/Event DB -> opens #32770 Open dialog first in EA9!
             self.active_dialog = WindowInfo(
                 pid=6810,
                 handle=100502,
@@ -5269,7 +5711,7 @@ class MockUIABackend(UIABackend):
         if (
             self.active_dialog is not None
             and self.active_dialog.handle == handle
-            and (btn_low in ("ok", "cancel", "close", "yes", "import") or aid_low in ("button_ok", "button_cancel"))
+            and (btn_low in ("ok", "cancel", "close", "yes", "import") or aid_low in ("button_ok", "button_cancel", "button_import"))
         ):
             self.active_dialog = None
         return {"clicked": True, "method": "mock", "name": spec.name or spec.automation_id or ""}
@@ -5392,7 +5834,13 @@ class MockUIABackend(UIABackend):
         applied = [f"{k}:{v}" for k, v in spec.items() if v is not None and k not in ("index",)]
         return {"ok": True, "applied": applied}
 
-    def read_ea9_object_dialog(self, dialog_handle: int, *, include_tabs: bool = True) -> dict[str, Any]:
+    def read_ea9_object_dialog(
+        self,
+        dialog_handle: int,
+        *,
+        include_tabs: bool = True,
+        tab_filter: set[str] | None = None,
+    ) -> dict[str, Any]:
         return {
             "ok": True,
             "dialog_title": self.active_dialog.title if self.active_dialog else "Pushbutton",
@@ -5534,6 +5982,21 @@ class MockUIABackend(UIABackend):
             if not it["is_screen"] and it["name"].lower() == object_name.strip().lower():
                 return {"ok": True, "selected": it}
         return {"ok": False, "error": f"Object {object_name!r} not found"}
+
+    def select_multiple_objects_via_layer_list(
+        self,
+        main_handle: int,
+        pid: int,
+        object_names: list[str],
+    ) -> dict[str, Any]:
+        avail = {it["name"].lower(): it["name"] for it in self.list_property_list_objects(main_handle, pid) if not it["is_screen"]}
+        selected: list[str] = []
+        for nm in object_names:
+            key = nm.strip().lower()
+            if key not in avail:
+                return {"ok": False, "error": f"Object {nm!r} not found on active screen.", "available_objects": list(avail.values())}
+            selected.append(avail[key])
+        return {"ok": True, "method": "object_layer_list_40464", "selected": selected}
 
     def list_navigation_screens(self, main_handle: int, pid: int) -> list[dict[str, Any]]:
         return [

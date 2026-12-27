@@ -1658,6 +1658,14 @@ class CmoreController:
                 entry["error"] = str(exc)
             results.append(entry)
 
+        if any(r.get("ok") for r in results):
+            # Return focus from Property List DataGridView back to MDIClient canvas so EA9 immediately
+            # refreshes the last placed object's custom object_name inside the Property List ComboBox.
+            end_x = min(ws_right - 20, int(round(ws_left + (CANVAS_BORDER_LOGICAL_PX + 2) * dpi_scale)))
+            end_y = min(ws_bottom - 20, int(round(ws_top + (CANVAS_BORDER_LOGICAL_PX + 2) * dpi_scale)))
+            self.backend.click_screen(end_x, end_y)
+            time.sleep(0.06)
+
         self.backend.close_floating_property_panes(main.handle, main.pid)
 
         placed = sum(1 for r in results if r["ok"])
@@ -2627,13 +2635,57 @@ class CmoreController:
 
     def import_language_edit(self, xls_path: str, *, contain_header_row: bool = True) -> dict[str, Any]:
         """Import an updated `Language Edit` `.XLS` (`sheet='Lang'`) back into the active EA9 project (40369)."""
+        import shutil
+        import tempfile
+
+        import xlrd
+
+        from .cmore_xls_recipe import update_language_xls
+
         self.safety.check_write_allowed("cmore_import_language_edit", target=xls_path, is_live_panel_action=False)
-        res = self._run_two_step_xls_import(
-            "file.import.language_edit",
-            xls_path,
-            contain_header_row=contain_header_row,
-            overwrite=None,
-        )
+        src_p = Path(xls_path)
+        effective_xls = xls_path
+        tmp_stage_dir: Path | None = None
+        # Auto-sanitize untouched EA9 v6.81 factory QR URL ('https://www.automationdirect.com/adc/Home/Home')
+        # in Language2..9 when Language1 is shorter, preventing EA9's QR Version 5 length error on import.
+        if src_p.is_file():
+            try:
+                import io as _io
+
+                wb = xlrd.open_workbook(str(src_p), logfile=_io.StringIO())
+                sh = wb.sheet_by_name("Lang") if "Lang" in wb.sheet_names() else wb.sheet_by_index(0)
+                needs_qr_fix = any(
+                    str(sh.cell_value(r_i, 2)) in ("Text", "EmbeddedDataArray")
+                    and len(str(sh.cell_value(r_i, 3))) <= 45
+                    and str(sh.cell_value(r_i, 3)) != "https://www.automationdirect.com/adc/Home/Home"
+                    and any(
+                        str(sh.cell_value(r_i, c_i)) == "https://www.automationdirect.com/adc/Home/Home"
+                        for c_i in range(4, min(12, sh.ncols))
+                    )
+                    for r_i in range(2, sh.nrows)
+                )
+                if needs_qr_fix:
+                    tmp_stage_dir = Path(tempfile.mkdtemp(prefix="cmore_ea9_lang_qr_"))
+                    staged_p = tmp_stage_dir / src_p.name
+                    update_language_xls(src_p, translations=[], output_xls_path=staged_p)
+                    if staged_p.is_file():
+                        effective_xls = str(staged_p)
+            except Exception:
+                pass
+
+        try:
+            res = self._run_two_step_xls_import(
+                "file.import.language_edit",
+                effective_xls,
+                contain_header_row=contain_header_row,
+                overwrite=None,
+            )
+            if effective_xls != xls_path:
+                res["qr_factory_url_sanitized"] = True
+                res["xls_path"] = xls_path
+        finally:
+            if tmp_stage_dir is not None:
+                shutil.rmtree(tmp_stage_dir, ignore_errors=True)
         self.safety.record_audit("cmore_import_language_edit", target=xls_path, details={"ok": res.get("ok")})
         return res
 
@@ -4787,38 +4839,49 @@ class CmoreController:
                 return sel
             selected_names = [object_names[0]]
         else:
-            # Read canvas centers for each named object, then click first + Ctrl-click remaining!
-            centers: list[tuple[str, int, int]] = []
-            for nm in object_names:
-                if hasattr(self.backend, "select_property_list_object"):
-                    sel = self.backend.select_property_list_object(main.handle, main.pid, nm)  # type: ignore[attr-defined]
-                    if not sel.get("ok"):
-                        return sel
-                    g = (
-                        self.backend.read_selected_object_geometry_via_property_list(main.handle, main.pid)  # type: ignore[attr-defined]
-                        if hasattr(self.backend, "read_selected_object_geometry_via_property_list")
-                        else {"ok": True, "x": 40, "y": 60, "width": 100, "height": 50}
-                    )
-                    if g.get("ok") and ws:
-                        cx = int(round(ws["rect"]["left"] + (2 + g["x"] + g["width"] // 2) * dpi_scale))
-                        cy = int(round(ws["rect"]["top"] + (2 + g["y"] + g["height"] // 2) * dpi_scale))
-                        centers.append((nm, cx, cy))
-            self.backend.bring_to_foreground(main.handle)
-            for idx_c, (nm, cx, cy) in enumerate(centers):
-                if idx_c == 0:
-                    self.backend.click_screen(cx, cy)
-                else:
-                    if hasattr(self.backend, "_user32") and self.backend._user32:  # type: ignore[attr-defined]
-                        self.backend._user32.keybd_event(0x11, 0, 0, 0)  # VK_CONTROL down # type: ignore[attr-defined]
-                        try:
-                            time.sleep(0.02)
-                            self.backend.click_screen(cx, cy)
-                        finally:
-                            self.backend._user32.keybd_event(0x11, 0, 0x0002, 0)  # VK_CONTROL up # type: ignore[attr-defined]
-                    else:
+            # Prefer Object Layer List (SysListView32 cid=40464) Ctrl+Click multi-selection so objects below the visible
+            # canvas scroll viewport or behind docked panes are selected accurately in <0.3s.
+            used_layer_list = False
+            if hasattr(self.backend, "select_multiple_objects_via_layer_list"):
+                ll_sel = self.backend.select_multiple_objects_via_layer_list(main.handle, main.pid, object_names)  # type: ignore[attr-defined]
+                if ll_sel.get("ok"):
+                    selected_names = list(ll_sel.get("selected", object_names))
+                    used_layer_list = True
+                elif not ll_sel.get("fallback_canvas"):
+                    return ll_sel
+            if not used_layer_list:
+                # Fallback: Read canvas centers for each named object, then click first + Ctrl-click remaining!
+                centers: list[tuple[str, int, int]] = []
+                for nm in object_names:
+                    if hasattr(self.backend, "select_property_list_object"):
+                        sel = self.backend.select_property_list_object(main.handle, main.pid, nm)  # type: ignore[attr-defined]
+                        if not sel.get("ok"):
+                            return sel
+                        g = (
+                            self.backend.read_selected_object_geometry_via_property_list(main.handle, main.pid)  # type: ignore[attr-defined]
+                            if hasattr(self.backend, "read_selected_object_geometry_via_property_list")
+                            else {"ok": True, "x": 40, "y": 60, "width": 100, "height": 50}
+                        )
+                        if g.get("ok") and ws:
+                            cx = int(round(ws["rect"]["left"] + (2 + g["x"] + g["width"] // 2) * dpi_scale))
+                            cy = int(round(ws["rect"]["top"] + (2 + g["y"] + g["height"] // 2) * dpi_scale))
+                            centers.append((nm, cx, cy))
+                self.backend.bring_to_foreground(main.handle)
+                for idx_c, (nm, cx, cy) in enumerate(centers):
+                    if idx_c == 0:
                         self.backend.click_screen(cx, cy)
-                selected_names.append(nm)
-                time.sleep(0.06)
+                    else:
+                        if hasattr(self.backend, "_user32") and self.backend._user32:  # type: ignore[attr-defined]
+                            self.backend._user32.keybd_event(0x11, 0, 0, 0)  # VK_CONTROL down # type: ignore[attr-defined]
+                            try:
+                                time.sleep(0.02)
+                                self.backend.click_screen(cx, cy)
+                            finally:
+                                self.backend._user32.keybd_event(0x11, 0, 0x0002, 0)  # VK_CONTROL up # type: ignore[attr-defined]
+                        else:
+                            self.backend.click_screen(cx, cy)
+                    selected_names.append(nm)
+                    time.sleep(0.06)
 
         if act == "copy_to_screen":
             if target_screen is None:
@@ -5269,6 +5332,7 @@ class CmoreController:
         screen_number: int | None = None,
         include_tabs: bool = True,
         include_geometry: bool = True,
+        tab_filter: set[str] | None = None,
     ) -> dict[str, Any]:
         """Read back bound PLC tags, action mode, target/popup screen, captions, spinners, and tab settings of an existing HMI object without mutating it."""
         main = self._require_main_window()
@@ -5293,7 +5357,13 @@ class CmoreController:
                 geom = None
 
         self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["edit.edit_object"])  # 40179
-        dlg = self._wait_for_dialog(main, timeout=3.5)
+        dlg = self._wait_for_dialog(main, timeout=1.5)
+        if dlg is None:
+            # If Property List DataGridView still held inline edit focus, commit/re-select and retry 40179 once
+            self.backend.select_property_list_object(main.handle, main.pid, object_name)  # type: ignore[attr-defined]
+            time.sleep(0.08)
+            self.backend.post_menu_command(main.handle, CMORE_MENU_COMMANDS["edit.edit_object"])
+            dlg = self._wait_for_dialog(main, timeout=2.0)
         if dlg is None:
             return {
                 "ok": False,
@@ -5303,15 +5373,26 @@ class CmoreController:
                 "error": f"Property dialog did not open for {object_name!r} (object may be locked — unlock first via cmore_modify_screen_object).",
             }
 
+        cancel_hwnd = 0
         try:
-            props = self.backend.read_ea9_object_dialog(dlg.handle, include_tabs=include_tabs)  # type: ignore[attr-defined]
+            props = self.backend.read_ea9_object_dialog(  # type: ignore[attr-defined]
+                dlg.handle,
+                include_tabs=include_tabs,
+                tab_filter=tab_filter,
+            )
+            cancel_hwnd = int(props.pop("_cancel_hwnd", 0) or 0)
         finally:
             try:
-                self.backend.click_control(dlg.handle, ControlSpec(automation_id="button_Cancel"))
+                if cancel_hwnd and hasattr(self.backend, "_window_info_from_hwnd"):
+                    rc_c = self.backend._window_info_from_hwnd(cancel_hwnd).rect  # type: ignore[attr-defined]
+                    self.backend.click_screen((rc_c["left"] + rc_c["right"]) // 2, (rc_c["top"] + rc_c["bottom"]) // 2)
+                else:
+                    self.backend.click_control(dlg.handle, ControlSpec(automation_id="button_Cancel"))
             except Exception:
                 self.backend.close_window(dlg.handle)
-            time.sleep(0.20)
-            self._dismiss_dialogs(main, max_rounds=2)
+            time.sleep(0.10)
+            if self.backend.get_active_dialog(main.handle, main.pid) is not None:
+                self._dismiss_dialogs(main, max_rounds=2)
 
         active_scr = (parse_cmore_window_title(self._require_main_window().title).get("screen_number"))
         return {
@@ -5847,6 +5928,18 @@ class CmoreController:
             else all_screens
         )
 
+        # Static shapes/bitmaps/QR never bind PLC tags, Option-tab visibility tags, or target screens
+        _STATIC_NON_XREF_TYPES = {
+            "line",
+            "rectangle",
+            "circle",
+            "triangle",
+            "frame",
+            "static bitmap",
+            "qr",
+        }
+        _XREF_TABS = {"Pen", "Screen", "Move", "Rotation", "Option"}
+
         for s in target_screens:
             sn = int(s["screen_number"])
             sname = str(s.get("name") or "")
@@ -5859,7 +5952,15 @@ class CmoreController:
             for obj in objs:
                 oname = str(obj["name"])
                 otype = str(obj["object_type"])
-                insp = self.inspect_object_properties(oname, screen_number=None, include_tabs=True, include_geometry=False)
+                if otype.strip().lower() in _STATIC_NON_XREF_TYPES:
+                    continue
+                insp = self.inspect_object_properties(
+                    oname,
+                    screen_number=None,
+                    include_tabs=True,
+                    include_geometry=False,
+                    tab_filter=_XREF_TABS,
+                )
                 if not insp.get("ok"):
                     continue
                 p = insp.get("properties") or {}
@@ -5916,7 +6017,8 @@ class CmoreController:
             tmp_evt_dir = Path(tempfile.mkdtemp(prefix="cmore_ea9_xref_evt_"))
             try:
                 exp = self.export_event_manager(str(tmp_evt_dir / "xref_events.xls"))
-                for ef in exp.get("files", []):
+                evt_files = list(exp.get("files") or ([exp["exported_path"]] if exp.get("exported_path") else []))
+                for ef in evt_files:
                     if str(ef).lower().endswith(".xls") and Path(ef).is_file():
                         pe = parse_event_xls(ef)
                         for ev in pe.get("events", []):
